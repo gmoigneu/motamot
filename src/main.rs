@@ -3,6 +3,7 @@
 
 mod api;
 mod audio;
+mod credentials;
 mod export;
 mod job;
 
@@ -17,11 +18,11 @@ fn main() -> eframe::Result<()> {
         "Mot à Mot",
         eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
-                .with_inner_size([730.0, 610.0])
-                .with_min_inner_size([530.0, 470.0]),
+                .with_inner_size([730.0, 650.0])
+                .with_min_inner_size([530.0, 550.0]),
             ..Default::default()
         },
-        Box::new(|_| Ok(Box::<App>::default())),
+        Box::new(|_| Ok(Box::new(App::new()))),
     )
 }
 
@@ -36,6 +37,7 @@ struct App {
     files: Vec<PathBuf>,
     selected: Option<usize>,
     key: String,
+    credential_status: Option<(&'static str, bool)>,
     language: Language,
     cleanup: bool,
     job: Option<Job>,
@@ -49,6 +51,75 @@ struct App {
 }
 
 impl App {
+    fn new() -> Self {
+        let mut app = Self::default();
+        match credentials::load() {
+            Ok(Some(key)) => {
+                app.key = key;
+                app.credential_status =
+                    Some(("Loaded key from Windows Credential Manager.", false));
+            }
+            Ok(None) => (),
+            Err(_) => {
+                app.credential_status = Some((
+                    "Could not load the saved key. You can still enter one for this session.",
+                    true,
+                ));
+            }
+        }
+        app
+    }
+
+    fn key_controls(&mut self, ui: &mut egui::Ui) {
+        let label = if credentials::AVAILABLE {
+            "OpenAI API key"
+        } else {
+            "OpenAI API key (this session only)"
+        };
+        let key_label = ui.label(label).id;
+        let key_input = ui
+            .add(
+                egui::TextEdit::singleline(&mut self.key)
+                    .password(true)
+                    .desired_width(300.0),
+            )
+            .labelled_by(key_label);
+        if key_input.changed() {
+            self.credential_status = None;
+        }
+        if !credentials::AVAILABLE {
+            return;
+        }
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!self.key.trim().is_empty(), egui::Button::new("Save key")).on_hover_text("Store or replace the key in Windows Credential Manager for this Windows account.").clicked() {
+                self.credential_status = Some(match credentials::save(self.key.trim()) {
+                    Ok(()) => ("Key saved to Windows Credential Manager.", false),
+                    Err(_) => ("Could not save the key. It is still available for this session.", true),
+                });
+            }
+            if ui.button("Forget saved key").on_hover_text("Remove the saved key from this PC and clear this field. This does not revoke the key at OpenAI.").clicked() {
+                self.credential_status = Some(match credentials::forget() {
+                    Ok(()) => {
+                        self.key.clear();
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_input.id) {
+                            state.clear_undoer();
+                            state.store(ui.ctx(), key_input.id);
+                        }
+                        ("Saved key removed.", false)
+                    }
+                    Err(_) => ("Could not remove the saved key from Windows Credential Manager.", true),
+                });
+            }
+        });
+        if let Some((message, error)) = self.credential_status {
+            let mut text = RichText::new(message);
+            if error {
+                text = text.color(ui.visuals().error_fg_color);
+            }
+            ui.label(text);
+        }
+    }
+
     fn poll_job(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
         let mut ended = false;
@@ -218,8 +289,7 @@ impl eframe::App for App {
                     }
                 });
                 ui.separator();
-                let key_label = ui.label("OpenAI API key (this session only)").id;
-                ui.add(egui::TextEdit::singleline(&mut self.key).password(true).desired_width(300.0)).labelled_by(key_label);
+                self.key_controls(ui);
                 ui.horizontal(|ui| {
                     egui::ComboBox::from_label("Recording language")
                         .selected_text(self.language.label())

@@ -13,7 +13,8 @@
 2. With a billable OpenAI project key and recordings approved for upload, start a short job and then a long job. Record total runtime, how often the request throttles, and transcript quality at quiet and hard chunk boundaries. Inspect the final Markdown for correct order and missing/repeated speech at cuts.
 3. Simulate an interrupted request and confirm that retry resends only the pending chunk, without duplicating text. Try cancellation during an upload and confirm that the next chunk does not start. Save to a new file, then exercise overwrite confirmation and an unwritable destination.
 4. Verify Auto-detect, English, and French on representative audio. Repeat with cleanup enabled; compare both exports for names, numbers, negations, and phrases where edits could change meaning. Cancel or fail cleanup and confirm the original is still available.
-5. Capture redacted evidence without API keys or private meeting contents. Publish the exact matching source, build instructions, and applicable third-party notices alongside the binary; review SmartScreen/signing separately.
+5. On Windows, save a dummy key, close and reopen the app, replace the key, then forget it and verify an empty field after restart. Do not start a transcription with the dummy key. To exercise the Windows store directly, run `cargo test --locked save_replace_and_forget_key -- --ignored` as an interactive user.
+6. Capture redacted evidence without API keys or private meeting contents. Publish the exact matching source, build instructions, and applicable third-party notices alongside the binary; review SmartScreen/signing separately.
 
 ## Evidence status
 
