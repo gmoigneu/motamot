@@ -2,6 +2,10 @@
 
 A Windows 11 desktop utility that transcribes one meeting from one or more MP3 files and saves one Markdown document. It uses OpenAI `gpt-transcribe`; v1 does not label speakers.
 
+## Download
+
+Get the latest [GitHub release](https://github.com/gmoigneu/motamot/releases/latest). Choose **windows-amd64** for an Intel or AMD x64 PC, or **windows-arm64** for Windows on Arm. Extract the ZIP and open `motamot.exe`. These builds are unsigned, so Windows SmartScreen may show a warning. The release includes SHA-256 checksums and the corresponding source.
+
 ## Use
 
 1. Add your MP3s and put them in chronological order. They should be consecutive parts, not simultaneous microphone tracks.
@@ -14,15 +18,15 @@ The app decodes audio locally and sends mono or stereo WAV chunks of roughly two
 
 ## Build and test
 
-On Windows 11 x64, install the Rust stable toolchain and Visual Studio Build Tools with **Desktop development with C++** (MSVC and Windows SDK). Run:
+On Windows 11 (x64 or ARM64), install the native Rust stable MSVC toolchain and Visual Studio Build Tools with **Desktop development with C++**, the Windows SDK, and tools for your architecture. ARM64 also needs LLVM `clang` on `PATH` to build `ring`. Run:
 
 ```powershell
 cargo test --locked
 cargo build --release --locked
 ```
 
-Launch `target\release\motamot.exe`. FFmpeg and Python are not required to run or build the application. Tests use synthetic audio and loopback HTTP; they do not need an API key or make paid requests. For contribution and release checks, see [the project plan](.project/plan/PLAN.md).
+Launch `target\release\motamot.exe`. FFmpeg and Python are not required to run or build the application. Tests use synthetic audio and loopback HTTP; they do not need an API key or make paid requests. For an offline build from the release's `-source.tar.gz` archive, use `cargo build --release --frozen`; dependencies and the Cargo configuration to use them are included. Each binary ZIP records the actual Rust toolchain used in `build-toolchain.txt`. For contribution and release checks, see [the project plan](.project/plan/PLAN.md).
 
 ## License
 
-This project is released under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Dependencies retain their own licenses. For a binary distribution, provide the corresponding source for that exact build, including the lockfile and build instructions, alongside the applicable third-party notices and any dependency source required by their licenses. No binary release is included in this checkout.
+This project is released under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). Dependencies retain their own licenses. The release ZIPs include third-party license files. The matching `-source.tar.gz` asset includes the exact project source, lockfile, build instructions, and vendored dependency source and licenses.

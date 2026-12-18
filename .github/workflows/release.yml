@@ -1,0 +1,92 @@
+name: Windows release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Windows ${{ matrix.arch }}
+    strategy:
+      matrix:
+        include:
+          - arch: amd64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install stable --profile minimal --target $env:TARGET
+      - run: cargo +stable test --locked --target $env:TARGET
+      - run: cargo +stable build --release --locked --target $env:TARGET
+      - name: Stage release executable
+        run: |
+          New-Item -ItemType Directory release-input
+          Copy-Item "target/$env:TARGET/release/motamot.exe" release-input/
+          rustc +stable -Vv > release-input/build-toolchain.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: release-input/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - run: rustup toolchain install stable --profile minimal
+      - name: Package binaries and corresponding source
+        shell: bash
+        run: |
+          version=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')
+          tag="$GITHUB_REF_NAME"
+          if [[ "$tag" != "v$version" && "$tag.0" != "v$version" ]]; then
+            echo "Release tag $tag does not match Cargo.toml version $version" >&2
+            exit 1
+          fi
+
+          mkdir release
+          src="motamot-$tag-source"
+          git archive --prefix="$src/" HEAD | tar -xf -
+          (
+            cd "$src"
+            mkdir -p .cargo
+            cargo +stable vendor --locked --versioned-dirs vendor > .cargo/config.toml
+            cargo +stable metadata --frozen --format-version 1 > /dev/null
+            find vendor -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'ofl*' -o -iname 'unlicense*' \) | sort > ../notices.list
+            test -s ../notices.list
+            for arch in amd64 arm64; do
+              cp "../artifacts/windows-$arch/motamot.exe" .
+              cp "../artifacts/windows-$arch/build-toolchain.txt" .
+              zip -q "../release/motamot-$tag-windows-$arch.zip" motamot.exe build-toolchain.txt LICENSE README.md -@ < ../notices.list
+            done
+            rm motamot.exe build-toolchain.txt
+          )
+          tar -czf "release/$src.tar.gz" "$src"
+          cd release
+          sha256sum -- *.zip *.tar.gz > SHA256SUMS.txt
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Mot à Mot $GITHUB_REF_NAME" \
+            --notes 'Download the Windows **amd64** (Intel/AMD x64) or **arm64** (Windows on Arm) ZIP, extract it, and run `motamot.exe`. These builds are unsigned; Windows SmartScreen may show a warning. The matching source archive includes locked, vendored dependencies and build instructions. `SHA256SUMS.txt` lists checksums for all three archives.'
