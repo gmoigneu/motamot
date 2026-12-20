@@ -341,12 +341,12 @@ fn configure_style(ctx: &egui::Context) {
     style.visuals.override_text_color = Some(INK);
     style.visuals.panel_fill = egui::Color32::from_rgb(244, 246, 249);
     style.visuals.window_fill = egui::Color32::WHITE;
-    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.inactive.bg_fill = egui::Color32::from_rgb(239, 243, 248);
-    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, BORDER);
+    style.visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0_f32, BORDER);
     style.visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(226, 235, 248);
     style.visuals.selection.bg_fill = egui::Color32::from_rgb(209, 225, 248);
-    style.visuals.selection.stroke = egui::Stroke::new(1.0, ACCENT);
+    style.visuals.selection.stroke = egui::Stroke::new(1.0_f32, ACCENT);
     style.spacing.item_spacing = egui::vec2(9.0, 9.0);
     style.spacing.button_padding = egui::vec2(13.0, 8.0);
     style.spacing.interact_size.y = 34.0;
@@ -362,7 +362,7 @@ fn configure_style(ctx: &egui::Context) {
 fn card() -> egui::Frame {
     egui::Frame::new()
         .fill(egui::Color32::WHITE)
-        .stroke(egui::Stroke::new(1.0, BORDER))
+        .stroke(egui::Stroke::new(1.0_f32, BORDER))
         .corner_radius(12)
         .inner_margin(18)
 }
