@@ -69,14 +69,14 @@ jobs:
           (
             cd "$src"
             mkdir -p .cargo
-            cargo +stable vendor --locked --versioned-dirs vendor > .cargo/config.toml
+            cargo +stable vendor --locked --versioned-dirs vendor >> .cargo/config.toml
             cargo +stable metadata --frozen --format-version 1 > /dev/null
             find vendor -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'ofl*' -o -iname 'unlicense*' \) | sort > ../notices.list
             test -s ../notices.list
             for arch in amd64 arm64; do
               cp "../artifacts/windows-$arch/motamot.exe" .
               cp "../artifacts/windows-$arch/build-toolchain.txt" .
-              zip -q "../release/motamot-$tag-windows-$arch.zip" motamot.exe build-toolchain.txt LICENSE README.md -@ < ../notices.list
+              zip -q "../release/motamot-$tag-windows-$arch.zip" motamot.exe build-toolchain.txt LICENSE README.md assets/fonts/NOTO-LICENSE.txt -@ < ../notices.list
             done
             rm motamot.exe build-toolchain.txt
           )
@@ -89,4 +89,4 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" release/* \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Mot à Mot $GITHUB_REF_NAME" \
-            --notes 'Download the Windows **amd64** (Intel/AMD x64) or **arm64** (Windows on Arm) ZIP, extract it, and run `motamot.exe`. These builds are unsigned; Windows SmartScreen may show a warning. The matching source archive includes locked, vendored dependencies and build instructions. `SHA256SUMS.txt` lists checksums for all three archives.'
+            --notes 'Review transcripts in the redesigned interface, generate meeting summaries, and choose an English or French interface. Download the Windows **amd64** (Intel/AMD x64) or **arm64** (Windows on Arm) ZIP, extract it, and run `motamot.exe`. These builds are unsigned; Windows SmartScreen may show a warning. The matching source archive includes locked, vendored dependencies and build instructions. `SHA256SUMS.txt` lists checksums for all three archives.'

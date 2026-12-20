@@ -17,7 +17,8 @@ use crate::{
 pub enum Event {
     Progress(String),
     Retry(String),
-    OriginalReady(String),
+    OriginalReady(String, bool),
+    SummaryReady(String),
     Done(Option<String>),
     CleanupFailed(&'static str),
     Failed(String),
@@ -38,6 +39,39 @@ pub fn filename(path: &Path) -> String {
 }
 
 impl Job {
+    pub fn spawn_summary(transcript: String, key: String) -> std::io::Result<Self> {
+        let (event_tx, events) = mpsc::channel();
+        let (retry, _retry_rx) = mpsc::channel();
+        let cancel = CancellationToken::new();
+        let token = cancel.clone();
+        std::thread::Builder::new()
+            .name("summary".into())
+            .spawn(move || {
+                let outcome = OpenAi::new(key, Language::Auto).and_then(|api| {
+                    summarize_transcript(&transcript, &event_tx, &token, |text, final_summary| {
+                        api.summarize(text, final_summary, &token)
+                    })
+                    .map_err(str::to_owned)
+                });
+                let event = if token.is_cancelled() {
+                    Event::Canceled
+                } else {
+                    match outcome {
+                        Ok(summary) => Event::SummaryReady(summary),
+                        Err(message) => {
+                            Event::Failed(format!("Summary could not be generated: {message}"))
+                        }
+                    }
+                };
+                let _ = event_tx.send(event);
+            })?;
+        Ok(Self {
+            cancel,
+            retry,
+            events,
+        })
+    }
+
     pub fn spawn(
         files: Vec<PathBuf>,
         key: String,
@@ -53,8 +87,12 @@ impl Job {
             .spawn(move || {
                 let outcome = OpenAi::new(key, language).and_then(|api| {
                     let parts = run(&files, &api, &retry_rx, &event_tx, &token)?;
+                    let has_speech = parts
+                        .iter()
+                        .flat_map(|part| &part.chunks)
+                        .any(|text| !text.trim().is_empty());
                     event_tx
-                        .send(Event::OriginalReady(render(&parts)))
+                        .send(Event::OriginalReady(render(&parts), has_speech))
                         .map_err(|_| "Canceled")?;
                     if !cleanup {
                         return Ok(Event::Done(None));
@@ -81,6 +119,69 @@ impl Job {
             events,
         })
     }
+}
+
+const SUMMARY_CHUNK_BYTES: usize = 24_000;
+
+fn summary_chunks(text: &str, limit: usize) -> Vec<&str> {
+    let mut chunks = Vec::new();
+    let mut start = 0;
+    while start < text.len() {
+        let mut end = (start + limit).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if end < text.len()
+            && let Some(space) = text[start..end].rfind(char::is_whitespace)
+            && space > limit / 2
+        {
+            end = start + space;
+        }
+        chunks.push(&text[start..end]);
+        start = end;
+    }
+    chunks
+}
+
+fn summarize_transcript(
+    transcript: &str,
+    tx: &Sender<Event>,
+    cancel: &CancellationToken,
+    mut summarize: impl FnMut(&str, bool) -> Result<String, &'static str>,
+) -> Result<String, &'static str> {
+    if transcript.trim().is_empty() {
+        return Err("The transcript is empty.");
+    }
+    let mut current = transcript.to_owned();
+    for _ in 0..5 {
+        if cancel.is_cancelled() {
+            return Err("Summary canceled.");
+        }
+        let chunks = summary_chunks(&current, SUMMARY_CHUNK_BYTES);
+        if chunks.len() == 1 {
+            let _ = tx.send(Event::Progress("Writing meeting summary…".into()));
+            return summarize(chunks[0], true);
+        }
+        let total = chunks.len();
+        let mut notes = Vec::with_capacity(total);
+        for (index, chunk) in chunks.iter().enumerate() {
+            if cancel.is_cancelled() {
+                return Err("Summary canceled.");
+            }
+            let _ = tx.send(Event::Progress(format!(
+                "Summarizing transcript — Section {}/{}…",
+                index + 1,
+                total
+            )));
+            notes.push(summarize(chunk, false)?);
+        }
+        let reduced = notes.join("\n\n");
+        if reduced.len() >= current.len() {
+            return Err("The transcript is too long to summarize safely in one pass.");
+        }
+        current = reduced;
+    }
+    Err("The transcript is too long to summarize safely.")
 }
 
 impl Drop for Job {
@@ -257,6 +358,60 @@ fn upload_chunk(
 mod tests {
     use super::*;
     use std::cell::RefCell;
+
+    #[test]
+    fn summary_chunks_preserve_unicode_and_all_input() {
+        let text = format!("{}\u{2003}{}", "é".repeat(9_000), "会".repeat(4_000));
+        let chunks = summary_chunks(&text, SUMMARY_CHUNK_BYTES);
+        assert!(chunks.len() > 1);
+        assert!(
+            chunks
+                .iter()
+                .all(|chunk| chunk.len() <= SUMMARY_CHUNK_BYTES)
+        );
+        assert_eq!(chunks.concat(), text);
+    }
+
+    #[test]
+    fn summarizes_long_transcript_in_order_and_propagates_failures() {
+        let transcript = format!("{} {}", "a".repeat(20_000), "b".repeat(20_000));
+        let (tx, _) = mpsc::channel();
+        let mut calls = Vec::new();
+        let result = summarize_transcript(
+            &transcript,
+            &tx,
+            &CancellationToken::new(),
+            |text, final_summary| {
+                calls.push((text.to_owned(), final_summary));
+                if final_summary {
+                    Ok("# Meeting summary\n\nFinished.".into())
+                } else if text.contains('a') {
+                    Ok("First section".into())
+                } else {
+                    Ok("Second section".into())
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(result, "# Meeting summary\n\nFinished.");
+        assert_eq!(calls.len(), 3);
+        assert!(!calls[0].1 && !calls[1].1 && calls[2].1);
+        assert_eq!(calls[2].0, "First section\n\nSecond section");
+        assert!(
+            summarize_transcript(&transcript, &tx, &CancellationToken::new(), |_, _| Err(
+                "offline"
+            ))
+            .is_err()
+        );
+        let canceled = CancellationToken::new();
+        canceled.cancel();
+        assert!(
+            summarize_transcript(&transcript, &tx, &canceled, |_, _| panic!(
+                "must not request"
+            ))
+            .is_err()
+        );
+    }
 
     struct Flaky {
         calls: RefCell<Vec<Bytes>>,
