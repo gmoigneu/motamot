@@ -38,11 +38,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
-      - name: Prepare shared audio fixture for Windows tests
-        shell: pwsh
-        run: |
-          if (Test-Path app/tests/fixtures) { Remove-Item app/tests/fixtures -Force -Recurse }
-          New-Item -ItemType Directory -Force app/tests/fixtures
-          Copy-Item tests/fixtures/stereo-tone.mp3 app/tests/fixtures/
       - run: cargo +stable test --locked --manifest-path app/Cargo.toml
       - run: cargo +stable build --locked --manifest-path app/Cargo.toml

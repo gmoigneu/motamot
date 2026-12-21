@@ -28,12 +28,6 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target $env:TARGET
       - run: cargo +stable test --locked --target $env:TARGET
-      - name: Prepare shared audio fixture for Windows tests
-        shell: pwsh
-        run: |
-          if (Test-Path app/tests/fixtures) { Remove-Item app/tests/fixtures -Force -Recurse }
-          New-Item -ItemType Directory -Force app/tests/fixtures
-          Copy-Item tests/fixtures/stereo-tone.mp3 app/tests/fixtures/
       - run: cargo +stable test --locked --target $env:TARGET --manifest-path app/Cargo.toml
       - run: cargo +stable build --release --locked --target $env:TARGET --manifest-path app/Cargo.toml
       - name: Stage release executable
