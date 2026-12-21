@@ -435,10 +435,18 @@ impl Render for Preview {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.key_input.is_none() {
             let initial_key = self.key.clone();
+            let lang = self.language_preference.language(i18n::system_language());
+            let label = i18n::tr(lang, "API key").to_owned();
             let input = cx.new(|cx| {
-                gpui_base::input::InputState::new(window, cx)
+                let mut input = gpui_base::input::InputState::new(window, cx)
                     .masked(true)
-                    .default_value(initial_key)
+                    .default_value(initial_key);
+                input.set_accessibility(
+                    gpui_base::input::InputAccessibility::new(Some(gpui::Role::PasswordInput))
+                        .with_label(Some(label.into()))
+                        .with_value_exposed(false),
+                );
+                input
             });
             let subscription = cx.subscribe(
                 &input,
@@ -1112,6 +1120,19 @@ impl Render for Preview {
                             } else {
                                 i18n::Preference::French
                             };
+                        if let Some(input) = &this.key_input {
+                            let lang = this.language_preference.language(i18n::system_language());
+                            let label = i18n::tr(lang, "API key").to_owned();
+                            input.update(cx, |input, _| {
+                                input.set_accessibility(
+                                    gpui_base::input::InputAccessibility::new(Some(
+                                        gpui::Role::PasswordInput,
+                                    ))
+                                    .with_label(Some(label.into()))
+                                    .with_value_exposed(false),
+                                );
+                            });
+                        }
                         if i18n::save(this.language_preference).is_err() {
                             this.message = Some("Could not save the language preference.".into());
                         }
