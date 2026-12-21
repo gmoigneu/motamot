@@ -1,0 +1,47 @@
+name: GPUI release candidate
+
+on:
+  push:
+    branches: [release/gpui-production]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gpui-release-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: GPUI Windows ${{ matrix.arch }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: windows-2025
+            target: x86_64-pc-windows-msvc
+          - arch: arm64
+            runner: windows-11-arm
+            target: aarch64-pc-windows-msvc
+    runs-on: ${{ matrix.runner }}
+    env:
+      TARGET: ${{ matrix.target }}
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --target $env:TARGET
+      - run: cargo +stable build --release --locked --target $env:TARGET --manifest-path app/Cargo.toml
+      - name: Stage preview executable
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force candidate
+          Copy-Item "app/target/$env:TARGET/release/motamot-gpui.exe" candidate/motamot-gpui-preview.exe
+          rustc +stable -Vv > candidate/build-toolchain.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpui-windows-${{ matrix.arch }}-candidate
+          path: candidate/
+          if-no-files-found: error

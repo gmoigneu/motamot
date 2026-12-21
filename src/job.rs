@@ -432,7 +432,7 @@ mod tests {
 
     #[test]
     fn resumes_failed_upload_without_retranscribing_completed_parts() {
-        let fixture = PathBuf::from("tests/fixtures/stereo-tone.mp3");
+        let fixture = crate::audio::test_fixture();
         let files = [fixture.clone(), fixture];
         let api = Flaky {
             calls: RefCell::new(Vec::new()),
@@ -529,7 +529,7 @@ mod tests {
 
     #[test]
     fn cancel_while_paused_does_not_send_another_chunk_or_finish() {
-        let fixture = PathBuf::from("tests/fixtures/stereo-tone.mp3");
+        let fixture = crate::audio::test_fixture();
         let files = [fixture.clone(), fixture.clone(), fixture];
         let api = Flaky {
             calls: RefCell::new(Vec::new()),

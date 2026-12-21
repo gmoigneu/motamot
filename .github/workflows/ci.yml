@@ -24,9 +24,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev libwayland-dev
-      - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable test --locked --manifest-path prototypes/gpui-spike/Cargo.toml
-      - run: cargo +stable build --locked --manifest-path prototypes/gpui-spike/Cargo.toml
+      - run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+      - run: cargo +stable fmt --check --manifest-path app/Cargo.toml
+      - run: cargo +stable clippy --locked --all-targets --manifest-path app/Cargo.toml -- -D warnings
+      - run: cargo +stable test --locked --manifest-path app/Cargo.toml
+      - run: cargo +stable build --locked --manifest-path app/Cargo.toml
 
   gpui-windows:
     runs-on: windows-2025
@@ -36,4 +38,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal
-      - run: cargo +stable build --locked --manifest-path prototypes/gpui-spike/Cargo.toml
+      - run: cargo +stable test --locked --manifest-path app/Cargo.toml
+      - run: cargo +stable build --locked --manifest-path app/Cargo.toml

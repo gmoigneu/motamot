@@ -173,6 +173,17 @@ fn encode_wav(samples: &[i16], rate: u32, channels: usize) -> Bytes {
 }
 
 #[cfg(test)]
+pub(crate) fn test_fixture() -> std::path::PathBuf {
+    let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let local = manifest.join("tests/fixtures/stereo-tone.mp3");
+    if local.is_file() {
+        local
+    } else {
+        manifest.join("../tests/fixtures/stereo-tone.mp3")
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -197,15 +208,15 @@ mod tests {
 
     #[test]
     fn chunking_fixture_preserves_all_decoded_pcm_in_order() {
-        let path = Path::new("tests/fixtures/stereo-tone.mp3");
+        let path = test_fixture();
         let cancel = CancellationToken::new();
-        let mut whole = Mp3Chunks::open(path).unwrap();
+        let mut whole = Mp3Chunks::open(&path).unwrap();
         let expected = whole.next_chunk(&cancel).unwrap().unwrap();
         assert!(whole.next_chunk(&cancel).unwrap().is_none());
         assert_eq!(u16::from_le_bytes(expected[22..24].try_into().unwrap()), 2);
         assert!(expected.len() > WAV_HEADER);
 
-        let mut split = Mp3Chunks::open(path).unwrap();
+        let mut split = Mp3Chunks::open(&path).unwrap();
         split.target_frames = split.rate as usize / 2;
         let mut actual = Vec::new();
         let mut count = 0;

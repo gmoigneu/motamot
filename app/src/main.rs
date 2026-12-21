@@ -1,15 +1,18 @@
-#[path = "../../../src/api.rs"]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[path = "../../src/api.rs"]
 mod api;
-#[path = "../../../src/audio.rs"]
+#[path = "../../src/audio.rs"]
 mod audio;
-#[path = "../../../src/credentials.rs"]
+#[path = "../../src/credentials.rs"]
 mod credentials;
-#[path = "../../../src/export.rs"]
+#[path = "../../src/export.rs"]
 mod export;
-#[path = "../../../src/i18n.rs"]
+#[path = "../../src/i18n.rs"]
 mod i18n;
-#[path = "../../../src/job.rs"]
+#[path = "../../src/job.rs"]
 mod job;
+mod markdown;
 
 use std::{path::PathBuf, time::Duration};
 
@@ -39,13 +42,13 @@ enum ResultView {
 
 struct Preview {
     screen: Screen,
-    focus: gpui::FocusHandle,
+    key_input: Option<gpui::Entity<gpui_base::input::InputState>>,
+    key_input_subscription: Option<gpui::Subscription>,
     key: String,
     checking: bool,
     verified: bool,
     generation: u64,
     language_preference: i18n::Preference,
-    select_all: bool,
     files: Vec<PathBuf>,
     job: Option<job::Job>,
     original: Option<String>,
@@ -59,20 +62,21 @@ struct Preview {
     retry: bool,
     confirm_reset: bool,
     start_after_reset: bool,
+    close_prompt_open: bool,
     message: Option<String>,
 }
 
 impl Preview {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             screen: Screen::Welcome,
-            focus: cx.focus_handle(),
+            key_input: None,
+            key_input_subscription: None,
             key: credentials::load().ok().flatten().unwrap_or_default(),
             checking: false,
             verified: false,
             generation: 0,
             language_preference: i18n::load(),
-            select_all: false,
             files: vec![],
             job: None,
             original: None,
@@ -86,6 +90,7 @@ impl Preview {
             retry: false,
             confirm_reset: false,
             start_after_reset: false,
+            close_prompt_open: false,
             message: None,
         }
     }
@@ -333,60 +338,6 @@ impl Preview {
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.checking {
-            return;
-        }
-        let stroke = &event.keystroke;
-        let modified = stroke.modifiers.control || stroke.modifiers.platform;
-        let changed = if modified && stroke.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                if self.select_all {
-                    self.key.clear();
-                    self.select_all = false;
-                }
-                self.key.push_str(text.trim());
-                true
-            } else {
-                false
-            }
-        } else if modified && stroke.key == "a" {
-            self.select_all = true;
-            cx.notify();
-            return;
-        } else if !modified && stroke.key == "backspace" {
-            if self.select_all {
-                self.key.clear();
-                self.select_all = false;
-                true
-            } else {
-                self.key.pop().is_some()
-            }
-        } else if !modified && !stroke.modifiers.alt {
-            if let Some(text) = &stroke.key_char {
-                if text.chars().all(|c| c.is_ascii_graphic()) {
-                    if self.select_all {
-                        self.key.clear();
-                        self.select_all = false;
-                    }
-                    self.key.push_str(text);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if changed {
-            self.generation += 1;
-            self.verified = false;
-            self.message = None;
-            cx.notify();
-        }
-    }
     fn add_files(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
         if self.job.is_some() {
             return;
@@ -450,31 +401,29 @@ fn verify_key(key: &str, endpoint: &str) -> Result<(), &'static str> {
 }
 
 fn markdown_view(text: &str) -> impl IntoElement {
-    let lines = text
-        .lines()
-        .map(|line| {
-            if let Some(text) = line.strip_prefix("# ") {
-                div()
-                    .text_size(px(23.))
-                    .line_height(px(31.))
-                    .text_color(rgb(0xf8eef7))
-                    .child(text.to_owned())
-            } else if let Some(text) = line.strip_prefix("## ") {
-                div()
-                    .text_size(px(19.))
-                    .line_height(px(28.))
-                    .text_color(rgb(0xe7c6ef))
-                    .child(text.to_owned())
-            } else if let Some(text) = line.strip_prefix("- ") {
-                div().pl(px(12.)).child(format!("•  {text}"))
-            } else if line.is_empty() {
-                div().h(px(9.))
-            } else {
-                div().child(line.to_owned())
+    let blocks = markdown::parse(text)
+        .into_iter()
+        .map(|block| {
+            let mut line = div().w_full();
+            if let Some(level) = block.heading {
+                line = match level {
+                    pulldown_cmark::HeadingLevel::H1 => line
+                        .text_size(px(23.))
+                        .line_height(px(31.))
+                        .text_color(rgb(0xf8eef7)),
+                    _ => line
+                        .text_size(px(19.))
+                        .line_height(px(28.))
+                        .text_color(rgb(0xe7c6ef)),
+                };
             }
+            if block.list_item {
+                line = line.pl(px(12.));
+            }
+            line.child(gpui::StyledText::new(block.text).with_highlights(block.highlights))
         })
         .collect::<Vec<_>>();
-    div().flex().flex_col().gap_1().children(lines)
+    div().flex().flex_col().gap_2().children(blocks)
 }
 
 fn is_mp3(path: &std::path::Path) -> bool {
@@ -483,15 +432,40 @@ fn is_mp3(path: &std::path::Path) -> bool {
 }
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.key_input.is_none() {
+            let initial_key = self.key.clone();
+            let lang = self.language_preference.language(i18n::system_language());
+            let label = i18n::tr(lang, "API key").to_owned();
+            let input = cx.new(|cx| {
+                let mut input = gpui_base::input::InputState::new(window, cx)
+                    .masked(true)
+                    .default_value(initial_key);
+                input.set_accessibility(
+                    gpui_base::input::InputAccessibility::new(Some(gpui::Role::PasswordInput))
+                        .with_label(Some(label.into()))
+                        .with_value_exposed(false),
+                );
+                input
+            });
+            let subscription = cx.subscribe(
+                &input,
+                |this, input, event: &gpui_base::input::InputEvent, cx| {
+                    if matches!(event, gpui_base::input::InputEvent::Change) {
+                        this.key = input.read(cx).value().to_string();
+                        this.generation += 1;
+                        this.verified = false;
+                        this.message = None;
+                        cx.notify();
+                    }
+                },
+            );
+            self.key_input = Some(input);
+            self.key_input_subscription = Some(subscription);
+        }
+        let key_input = self.key_input.as_ref().unwrap().clone();
         let screen = self.screen;
         let lang = self.language_preference.language(i18n::system_language());
-        let focus = self.focus.clone();
-        let key_display = if self.key.is_empty() {
-            "Paste or type your API key".to_string()
-        } else {
-            "•".repeat(self.key.chars().count().min(60))
-        };
         let status = self.message.clone();
         let welcome = div()
             .size_full()
@@ -626,7 +600,6 @@ impl Render for Preview {
             .child(
                 div()
                     .id("key-input")
-                    .track_focus(&focus)
                     .cursor_text()
                     .w_full()
                     .h(px(48.))
@@ -638,12 +611,11 @@ impl Render for Preview {
                     .flex()
                     .items_center()
                     .text_color(rgb(0xf7e8f1))
-                    .child(key_display)
-                    .on_key_down(cx.listener(Self::on_key)),
+                    .child(gpui_base::input::Input::new(&key_input)),
             )
             .child(div().text_sm().text_color(rgb(0xac95b5)).child(i18n::tr(
                 lang,
-                "Your key stays in this session in the GPUI preview.",
+                "Your key stays in this session unless you save it on Windows.",
             )))
             .when(self.verified && credentials::AVAILABLE, |el| {
                 el.child(
@@ -665,7 +637,7 @@ impl Render for Preview {
                         })),
                 )
             })
-            .when(credentials::AVAILABLE, |el| el.child(div().id("forget-key").cursor_pointer().text_sm().text_color(rgb(0xc9a7e3)).child(i18n::tr(lang, "Forget saved key")).on_click(cx.listener(|this, _, _, cx| { this.message = Some(match credentials::forget() { Ok(()) => { this.key.clear(); this.verified = false; this.generation += 1; "Saved key removed.".into() }, Err(_) => "Could not remove the saved key from Windows Credential Manager.".into() }); cx.notify(); }))))
+            .when(credentials::AVAILABLE, |el| el.child(div().id("forget-key").cursor_pointer().text_sm().text_color(rgb(0xc9a7e3)).child(i18n::tr(lang, "Forget saved key")).on_click(cx.listener(|this, _, window, cx| { this.message = Some(match credentials::forget() { Ok(()) => { this.key.clear(); if let Some(input) = &this.key_input { input.update(cx, |input, cx| input.set_value("", window, cx)); } this.verified = false; this.generation += 1; "Saved key removed.".into() }, Err(_) => "Could not remove the saved key from Windows Credential Manager.".into() }); cx.notify(); }))))
             .when_some(status, |el, message| {
                 el.child(
                     div()
@@ -1148,6 +1120,19 @@ impl Render for Preview {
                             } else {
                                 i18n::Preference::French
                             };
+                        if let Some(input) = &this.key_input {
+                            let lang = this.language_preference.language(i18n::system_language());
+                            let label = i18n::tr(lang, "API key").to_owned();
+                            input.update(cx, |input, _| {
+                                input.set_accessibility(
+                                    gpui_base::input::InputAccessibility::new(Some(
+                                        gpui::Role::PasswordInput,
+                                    ))
+                                    .with_label(Some(label.into()))
+                                    .with_value_exposed(false),
+                                );
+                            });
+                        }
                         if i18n::save(this.language_preference).is_err() {
                             this.message = Some("Could not save the language preference.".into());
                         }
@@ -1157,8 +1142,69 @@ impl Render for Preview {
     }
 }
 
+fn install_close_guard(window: &Window, cx: &App, view: gpui::Entity<Preview>) {
+    window.on_window_should_close(cx, move |window, cx| {
+        if view.read(cx).job.is_none() && view.read(cx).original.is_none() {
+            return true;
+        }
+        if view.read(cx).close_prompt_open {
+            return false;
+        }
+        let lang = view
+            .read(cx)
+            .language_preference
+            .language(i18n::system_language());
+        view.update(cx, |state, _| state.close_prompt_open = true);
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            i18n::tr(lang, "Close Mot à Mot?"),
+            Some(i18n::tr(
+                lang,
+                "An active job will stop and unsaved results will be lost.",
+            )),
+            &[i18n::tr(lang, "Close"), i18n::tr(lang, "Keep working")],
+            cx,
+        );
+        let handle = window.window_handle();
+        let view = view.clone();
+        cx.spawn(async move |cx| {
+            let confirmed = matches!(answer.await, Ok(0));
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |state, cx| {
+                    state.close_prompt_open = false;
+                    cx.notify();
+                });
+                if confirmed {
+                    window.remove_window();
+                }
+            });
+        })
+        .detach();
+        false
+    });
+}
+
+fn report_startup_failure(error: &str) {
+    eprintln!("Could not open Mot à Mot: {error}");
+    #[cfg(windows)]
+    {
+        let lang = i18n::load().language(i18n::system_language());
+        let message = format!(
+            "{}.\n\n{}: {error}",
+            i18n::tr(lang, "Mot à Mot could not start"),
+            i18n::tr(lang, "Details")
+        );
+        rfd::MessageDialog::new()
+            .set_title(i18n::tr(lang, "Mot à Mot could not start"))
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Error)
+            .show();
+    }
+}
+
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        gpui_base::init(cx);
         let bounds = Bounds::centered(None, size(px(630.), px(520.)), cx);
         let task = cx.open_window(
             WindowOptions {
@@ -1166,17 +1212,19 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                window.set_window_title("Mot à Mot — Updated preview");
-                cx.new(Preview::new)
+                window.set_window_title("Mot à Mot");
+                let view = cx.new(Preview::new);
+                install_close_guard(window, cx, view.clone());
+                view
             },
         );
-        cx.foreground_executor()
-            .spawn(async move {
-                if let Err(error) = task.await {
-                    eprintln!("Could not open the GPUI preview: {error:#}");
-                }
-            })
-            .detach();
+        cx.spawn(async move |cx| {
+            if let Err(error) = task.await {
+                report_startup_failure(&format!("{error:#}"));
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }
@@ -1185,7 +1233,39 @@ fn main() {
 mod tests {
     use super::*;
     #[gpui::test]
+    async fn closing_with_a_result_requires_confirmation(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    let view = cx.new(Preview::new);
+                    install_close_guard(window, cx, view.clone());
+                    view
+                })
+            })
+            .await
+            .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let view = window.root(&mut visual).unwrap();
+        view.update(&mut visual, |view, cx| {
+            view.original = Some("unsaved".into());
+            view.language_preference = i18n::Preference::English;
+            cx.notify();
+        });
+        assert!(!visual.simulate_close());
+        assert!(visual.has_pending_prompt());
+        visual.simulate_prompt_answer("Keep working");
+        visual.run_until_parked();
+        assert!(!view.read_with(&visual, |view, _| view.close_prompt_open));
+        assert_eq!(
+            view.read_with(&visual, |view, _| view.original.clone()),
+            Some("unsaved".into())
+        );
+    }
+
+    #[gpui::test]
     async fn clicking_drop_zone_opens_multi_file_picker(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1211,6 +1291,7 @@ mod tests {
 
     #[gpui::test]
     async fn chosen_recording_appears_in_the_file_list(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1222,7 +1303,7 @@ mod tests {
             cx.notify();
         });
         let recording =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/stereo-tone.mp3");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/stereo-tone.mp3");
         assert!(recording.is_file());
         visual.simulate_click(gpui::point(px(100.), px(120.)), gpui::Modifiers::default());
         visual.simulate_path_prompt_response(|_| Some(vec![recording.clone(), recording.clone()]));
@@ -1235,6 +1316,7 @@ mod tests {
 
     #[gpui::test]
     async fn onboarding_allows_typing_and_masks_key(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1251,10 +1333,29 @@ mod tests {
             preview.read_with(&visual, |state, _| state.key.clone()),
             "sk"
         );
+        visual.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("replacement-key".into()))
+        });
+        preview.update(&mut visual, |state, cx| {
+            state.verified = true;
+            cx.notify();
+        });
+        visual.simulate_keystrokes("ctrl-a ctrl-v");
+        assert_eq!(
+            preview.read_with(&visual, |state, _| state.key.clone()),
+            "replacement-key"
+        );
+        assert!(!preview.read_with(&visual, |state, _| state.verified));
+        visual.simulate_keystrokes("home delete");
+        assert_eq!(
+            preview.read_with(&visual, |state, _| state.key.clone()),
+            "eplacement-key"
+        );
     }
 
     #[gpui::test]
     async fn language_switch_does_not_overlap_result_actions(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1278,6 +1379,7 @@ mod tests {
 
     #[gpui::test]
     async fn new_transcription_button_requires_confirmation(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| {
                 cx.open_window(
@@ -1299,6 +1401,7 @@ mod tests {
             state.screen = Screen::Upload;
             state.original = Some("existing transcript".into());
             state.files.push(PathBuf::from("new-recording.mp3"));
+            state.files.push(PathBuf::from("second-recording.mp3"));
             cx.notify();
         });
         let button = visual
@@ -1322,7 +1425,10 @@ mod tests {
         assert!(preview.read_with(&visual, |state, _| state.original.is_none()));
         assert_eq!(
             preview.read_with(&visual, |state, _| state.files.clone()),
-            vec![PathBuf::from("new-recording.mp3")]
+            vec![
+                PathBuf::from("new-recording.mp3"),
+                PathBuf::from("second-recording.mp3")
+            ]
         );
     }
 
@@ -1391,7 +1497,7 @@ mod tests {
     fn live_synthetic_transcription() {
         let key = std::fs::read_to_string("/tmp/motamot").expect("test key file");
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/stereo-tone.mp3");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/stereo-tone.mp3");
         let job = job::Job::spawn(
             vec![path],
             key.trim().to_owned(),
