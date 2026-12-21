@@ -1163,6 +1163,24 @@ fn install_close_guard(window: &Window, cx: &App, view: gpui::Entity<Preview>) {
     });
 }
 
+fn report_startup_failure(error: &str) {
+    eprintln!("Could not open Mot à Mot: {error}");
+    #[cfg(windows)]
+    {
+        let lang = i18n::load().language(i18n::system_language());
+        let message = format!(
+            "{}.\n\n{}: {error}",
+            i18n::tr(lang, "Mot à Mot could not start"),
+            i18n::tr(lang, "Details")
+        );
+        rfd::MessageDialog::new()
+            .set_title(i18n::tr(lang, "Mot à Mot could not start"))
+            .set_description(message)
+            .set_level(rfd::MessageLevel::Error)
+            .show();
+    }
+}
+
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         gpui_base::init(cx);
@@ -1179,13 +1197,13 @@ fn main() {
                 view
             },
         );
-        cx.foreground_executor()
-            .spawn(async move {
-                if let Err(error) = task.await {
-                    eprintln!("Could not open Mot à Mot: {error:#}");
-                }
-            })
-            .detach();
+        cx.spawn(async move |cx| {
+            if let Err(error) = task.await {
+                report_startup_failure(&format!("{error:#}"));
+                cx.update(|cx| cx.quit());
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }
