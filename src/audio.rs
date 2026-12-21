@@ -15,7 +15,9 @@ use tokio_util::sync::CancellationToken;
 
 pub const UPLOAD_CAP: usize = 24_000_000;
 const WAV_HEADER: usize = 44;
-const TARGET_SECONDS: usize = 120;
+// The transcription model can return an empty result for two-minute chunks.
+// Keep chunks shorter while preserving every decoded sample in order.
+const TARGET_SECONDS: usize = 90;
 
 pub struct Mp3Chunks {
     reader: Box<dyn FormatReader>,
@@ -178,10 +180,11 @@ mod tests {
     fn largest_supported_stereo_chunks_fit() {
         let pcm = vec![16384; target_frames(48_000, 2) * 2];
         let wav = encode_wav(&pcm, 48_000, 2);
-        assert_eq!(wav.len(), 23_040_044);
+        assert_eq!(target_frames(48_000, 2), 48_000 * 90);
+        assert_eq!(wav.len(), WAV_HEADER + 48_000 * 90 * 2 * 2);
         assert!(wav.len() < UPLOAD_CAP);
         assert_eq!(&wav[..4], b"RIFF");
-        assert_eq!(&wav[40..44], &(23_040_000_u32).to_le_bytes());
+        assert_eq!(&wav[40..44], &((48_000_u32 * 90 * 2 * 2).to_le_bytes()));
     }
 
     #[test]
@@ -230,7 +233,7 @@ mod tests {
             frames += data_bytes / (audio.channels * 2);
             chunks += 1;
         }
-        assert!((60..=65).contains(&chunks), "actual chunks: {chunks}");
+        assert!((80..=90).contains(&chunks), "actual chunks: {chunks}");
         let seconds = frames as f64 / f64::from(audio.rate);
         assert!(
             (7199.9..=7200.5).contains(&seconds),
