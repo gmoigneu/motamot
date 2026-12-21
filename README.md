@@ -2,6 +2,23 @@
 
 A Windows 11 desktop utility that transcribes one meeting from one or more MP3 files, previews the result, and saves Markdown. It uses OpenAI `gpt-transcribe`; it does not label speakers.
 
+## GPUI preview
+
+The new GPUI interface is an **experimental preview** in this repository. The current GitHub release uses the existing interface; the screenshots below show the preview running on Linux with fictional example content.
+
+| Welcome and key setup | Recordings |
+| --- | --- |
+| ![Welcome screen with a purple waveform](docs/screenshots/gpui-welcome.png) | ![File selection with two example recordings](docs/screenshots/gpui-files.png) |
+| ![OpenAI key verification screen](docs/screenshots/gpui-connect.png) | ![Transcript preview](docs/screenshots/gpui-transcript.png) |
+
+![Meeting summary preview](docs/screenshots/gpui-summary.png)
+
+The preview starts with a welcome screen and OpenAI key verification. Add recordings by dropping MP3 files onto the window or clicking the drop area, arrange them in order, and start transcription. The results screen provides the transcript, optional cleaned version, and generated meeting summary, with copy and Markdown save actions. Use **New transcription** to clear an earlier result after confirmation; the selected files remain in place. The interface can switch between English and French.
+
+Audio is uploaded to OpenAI for transcription; optional cleanup and summaries send transcript text to OpenAI. These requests can incur API charges. On Linux the key is kept for the session. On Windows the preview can load or explicitly save a key in Windows Credential Manager.
+
+For build instructions and current limitations, see the [GPUI preview documentation](prototypes/gpui-spike/README.md). The preview has been exercised on Linux and in a Windows 11 VM, but its accessibility, full Markdown rendering, and release integration are still in progress.
+
 ## Download
 
 Get the latest [GitHub release](https://github.com/gmoigneu/motamot/releases/latest). Choose **windows-amd64** for an Intel or AMD x64 PC, or **windows-arm64** for Windows on Arm. Extract the ZIP and open `motamot.exe`. These builds are unsigned, so Windows SmartScreen may show a warning. The release includes SHA-256 checksums and the corresponding source.
