@@ -2,7 +2,7 @@
 
 This crate builds the GPUI desktop interface. It reuses the transcription, summary, export, language preference, and Windows credential modules in the repository’s `src` directory. The root crate retains the earlier interface for regression testing.
 
-The app includes a welcome screen, masked API key entry and an OpenAI authentication check, a multi-file picker and drop zone, ordered file controls, an animated indeterminate progress bar, and transcript/summary views with copy and save. Audio and summary requests are real and can incur API charges. Linux keeps the key for the session; on Windows the prototype can load an existing key and explicitly save one in Windows Credential Manager.
+The app includes a welcome screen, masked API key entry and an OpenAI authentication check, a multi-file picker and drop zone, ordered file controls, an animated indeterminate progress bar, and transcript/summary views with copy and save. Audio and summary requests are real and can incur API charges. Linux keeps the key for the session; on Windows the app can load an existing key and explicitly save one in Windows Credential Manager.
 
 On Ubuntu Linux, install the system dependencies and run the app from this directory:
 

@@ -1380,6 +1380,7 @@ mod tests {
             state.screen = Screen::Upload;
             state.original = Some("existing transcript".into());
             state.files.push(PathBuf::from("new-recording.mp3"));
+            state.files.push(PathBuf::from("second-recording.mp3"));
             cx.notify();
         });
         let button = visual
@@ -1403,7 +1404,10 @@ mod tests {
         assert!(preview.read_with(&visual, |state, _| state.original.is_none()));
         assert_eq!(
             preview.read_with(&visual, |state, _| state.files.clone()),
-            vec![PathBuf::from("new-recording.mp3")]
+            vec![
+                PathBuf::from("new-recording.mp3"),
+                PathBuf::from("second-recording.mp3")
+            ]
         );
     }
 
