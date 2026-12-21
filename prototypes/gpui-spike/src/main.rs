@@ -59,6 +59,7 @@ struct Preview {
     retry: bool,
     confirm_reset: bool,
     start_after_reset: bool,
+    close_prompt_open: bool,
     message: Option<String>,
 }
 
@@ -86,6 +87,7 @@ impl Preview {
             retry: false,
             confirm_reset: false,
             start_after_reset: false,
+            close_prompt_open: false,
             message: None,
         }
     }
@@ -1118,6 +1120,48 @@ impl Render for Preview {
     }
 }
 
+fn install_close_guard(window: &Window, cx: &App, view: gpui::Entity<Preview>) {
+    window.on_window_should_close(cx, move |window, cx| {
+        if view.read(cx).job.is_none() && view.read(cx).original.is_none() {
+            return true;
+        }
+        if view.read(cx).close_prompt_open {
+            return false;
+        }
+        let lang = view
+            .read(cx)
+            .language_preference
+            .language(i18n::system_language());
+        view.update(cx, |state, _| state.close_prompt_open = true);
+        let answer = window.prompt(
+            gpui::PromptLevel::Warning,
+            i18n::tr(lang, "Close Mot à Mot?"),
+            Some(i18n::tr(
+                lang,
+                "An active job will stop and unsaved results will be lost.",
+            )),
+            &[i18n::tr(lang, "Close"), i18n::tr(lang, "Keep working")],
+            cx,
+        );
+        let handle = window.window_handle();
+        let view = view.clone();
+        cx.spawn(async move |cx| {
+            let confirmed = matches!(answer.await, Ok(0));
+            let _ = handle.update(cx, |_, window, cx| {
+                view.update(cx, |state, cx| {
+                    state.close_prompt_open = false;
+                    cx.notify();
+                });
+                if confirmed {
+                    window.remove_window();
+                }
+            });
+        })
+        .detach();
+        false
+    });
+}
+
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
         gpui_base::init(cx);
@@ -1129,7 +1173,9 @@ fn main() {
             },
             |window, cx| {
                 window.set_window_title("Mot à Mot — Updated preview");
-                cx.new(Preview::new)
+                let view = cx.new(Preview::new);
+                install_close_guard(window, cx, view.clone());
+                view
             },
         );
         cx.foreground_executor()
@@ -1146,6 +1192,37 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[gpui::test]
+    async fn closing_with_a_result_requires_confirmation(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
+        let window = cx
+            .update(|cx| {
+                cx.open_window(Default::default(), |window, cx| {
+                    let view = cx.new(Preview::new);
+                    install_close_guard(window, cx, view.clone());
+                    view
+                })
+            })
+            .await
+            .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let view = window.root(&mut visual).unwrap();
+        view.update(&mut visual, |view, cx| {
+            view.original = Some("unsaved".into());
+            view.language_preference = i18n::Preference::English;
+            cx.notify();
+        });
+        assert!(!visual.simulate_close());
+        assert!(visual.has_pending_prompt());
+        visual.simulate_prompt_answer("Keep working");
+        visual.run_until_parked();
+        assert!(!view.read_with(&visual, |view, _| view.close_prompt_open));
+        assert_eq!(
+            view.read_with(&visual, |view, _| view.original.clone()),
+            Some("unsaved".into())
+        );
+    }
+
     #[gpui::test]
     async fn clicking_drop_zone_opens_multi_file_picker(cx: &mut gpui::TestAppContext) {
         cx.update(gpui_base::init);
