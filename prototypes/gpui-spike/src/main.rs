@@ -10,6 +10,7 @@ mod export;
 mod i18n;
 #[path = "../../../src/job.rs"]
 mod job;
+mod markdown;
 
 use std::{path::PathBuf, time::Duration};
 
@@ -398,31 +399,29 @@ fn verify_key(key: &str, endpoint: &str) -> Result<(), &'static str> {
 }
 
 fn markdown_view(text: &str) -> impl IntoElement {
-    let lines = text
-        .lines()
-        .map(|line| {
-            if let Some(text) = line.strip_prefix("# ") {
-                div()
-                    .text_size(px(23.))
-                    .line_height(px(31.))
-                    .text_color(rgb(0xf8eef7))
-                    .child(text.to_owned())
-            } else if let Some(text) = line.strip_prefix("## ") {
-                div()
-                    .text_size(px(19.))
-                    .line_height(px(28.))
-                    .text_color(rgb(0xe7c6ef))
-                    .child(text.to_owned())
-            } else if let Some(text) = line.strip_prefix("- ") {
-                div().pl(px(12.)).child(format!("•  {text}"))
-            } else if line.is_empty() {
-                div().h(px(9.))
-            } else {
-                div().child(line.to_owned())
+    let blocks = markdown::parse(text)
+        .into_iter()
+        .map(|block| {
+            let mut line = div().w_full();
+            if let Some(level) = block.heading {
+                line = match level {
+                    pulldown_cmark::HeadingLevel::H1 => line
+                        .text_size(px(23.))
+                        .line_height(px(31.))
+                        .text_color(rgb(0xf8eef7)),
+                    _ => line
+                        .text_size(px(19.))
+                        .line_height(px(28.))
+                        .text_color(rgb(0xe7c6ef)),
+                };
             }
+            if block.list_item {
+                line = line.pl(px(12.));
+            }
+            line.child(gpui::StyledText::new(block.text).with_highlights(block.highlights))
         })
         .collect::<Vec<_>>();
-    div().flex().flex_col().gap_1().children(lines)
+    div().flex().flex_col().gap_2().children(blocks)
 }
 
 fn is_mp3(path: &std::path::Path) -> bool {
