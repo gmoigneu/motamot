@@ -15,3 +15,25 @@ jobs:
       - run: cargo +stable clippy --locked --all-targets -- -D warnings
       - run: cargo +stable test --locked
       - run: cargo +stable build --release --locked
+
+  gpui-linux:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y libfontconfig1-dev libfreetype6-dev libxkbcommon-dev libxkbcommon-x11-dev libxcb1-dev libx11-dev libwayland-dev
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable test --locked --manifest-path prototypes/gpui-spike/Cargo.toml
+      - run: cargo +stable build --locked --manifest-path prototypes/gpui-spike/Cargo.toml
+
+  gpui-windows:
+    runs-on: windows-2025
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal
+      - run: cargo +stable build --locked --manifest-path prototypes/gpui-spike/Cargo.toml

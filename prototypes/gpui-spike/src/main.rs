@@ -926,7 +926,8 @@ impl Render for Preview {
             .flex_col()
             .gap_3()
             .px(px(28.))
-            .py(px(24.))
+            .pt(px(40.))
+            .pb(px(24.))
             .child(
                 div()
                     .flex()
@@ -956,6 +957,7 @@ impl Render for Preview {
                             .child(
                                 div()
                                     .id("save-result")
+                                    .debug_selector(|| "save-result".into())
                                     .cursor_pointer()
                                     .rounded_full()
                                     .bg(rgb(0xc797ee))
@@ -1077,9 +1079,9 @@ impl Render for Preview {
                             .px(px(18.))
                             .py(px(8.))
                             .child(if self.job.is_some() {
-                                "Cancel summary"
+                                i18n::tr(lang, "Cancel summary")
                             } else {
-                                "Generate summary"
+                                i18n::tr(lang, "Generate summary")
                             })
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(job) = &this.job {
@@ -1128,6 +1130,7 @@ impl Render for Preview {
                     .top(px(8.))
                     .right(px(12.))
                     .id("switch-language")
+                    .debug_selector(|| "switch-language".into())
                     .cursor_pointer()
                     .text_sm()
                     .text_color(rgb(0xc3a5d0))
@@ -1247,6 +1250,29 @@ mod tests {
         assert_eq!(
             preview.read_with(&visual, |state, _| state.key.clone()),
             "sk"
+        );
+    }
+
+    #[gpui::test]
+    async fn language_switch_does_not_overlap_result_actions(cx: &mut gpui::TestAppContext) {
+        let window = cx
+            .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
+            .await
+            .unwrap();
+        let mut visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let preview = window.root(&mut visual).unwrap();
+        preview.update(&mut visual, |state, cx| {
+            state.screen = Screen::Results;
+            state.original = Some("Example transcript".into());
+            cx.notify();
+        });
+        let language = visual
+            .debug_bounds("switch-language")
+            .expect("language control");
+        let save = visual.debug_bounds("save-result").expect("save button");
+        assert!(
+            language.bottom() <= save.top(),
+            "language switch overlaps save button"
         );
     }
 
