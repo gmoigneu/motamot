@@ -39,13 +39,13 @@ enum ResultView {
 
 struct Preview {
     screen: Screen,
-    focus: gpui::FocusHandle,
+    key_input: Option<gpui::Entity<gpui_base::input::InputState>>,
+    key_input_subscription: Option<gpui::Subscription>,
     key: String,
     checking: bool,
     verified: bool,
     generation: u64,
     language_preference: i18n::Preference,
-    select_all: bool,
     files: Vec<PathBuf>,
     job: Option<job::Job>,
     original: Option<String>,
@@ -63,16 +63,16 @@ struct Preview {
 }
 
 impl Preview {
-    fn new(cx: &mut Context<Self>) -> Self {
+    fn new(_cx: &mut Context<Self>) -> Self {
         Self {
             screen: Screen::Welcome,
-            focus: cx.focus_handle(),
+            key_input: None,
+            key_input_subscription: None,
             key: credentials::load().ok().flatten().unwrap_or_default(),
             checking: false,
             verified: false,
             generation: 0,
             language_preference: i18n::load(),
-            select_all: false,
             files: vec![],
             job: None,
             original: None,
@@ -333,60 +333,6 @@ impl Preview {
         cx.notify();
     }
 
-    fn on_key(&mut self, event: &gpui::KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.checking {
-            return;
-        }
-        let stroke = &event.keystroke;
-        let modified = stroke.modifiers.control || stroke.modifiers.platform;
-        let changed = if modified && stroke.key == "v" {
-            if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                if self.select_all {
-                    self.key.clear();
-                    self.select_all = false;
-                }
-                self.key.push_str(text.trim());
-                true
-            } else {
-                false
-            }
-        } else if modified && stroke.key == "a" {
-            self.select_all = true;
-            cx.notify();
-            return;
-        } else if !modified && stroke.key == "backspace" {
-            if self.select_all {
-                self.key.clear();
-                self.select_all = false;
-                true
-            } else {
-                self.key.pop().is_some()
-            }
-        } else if !modified && !stroke.modifiers.alt {
-            if let Some(text) = &stroke.key_char {
-                if text.chars().all(|c| c.is_ascii_graphic()) {
-                    if self.select_all {
-                        self.key.clear();
-                        self.select_all = false;
-                    }
-                    self.key.push_str(text);
-                    true
-                } else {
-                    false
-                }
-            } else {
-                false
-            }
-        } else {
-            false
-        };
-        if changed {
-            self.generation += 1;
-            self.verified = false;
-            self.message = None;
-            cx.notify();
-        }
-    }
     fn add_files(&mut self, paths: impl IntoIterator<Item = PathBuf>, cx: &mut Context<Self>) {
         if self.job.is_some() {
             return;
@@ -483,15 +429,32 @@ fn is_mp3(path: &std::path::Path) -> bool {
 }
 
 impl Render for Preview {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.key_input.is_none() {
+            let initial_key = self.key.clone();
+            let input = cx.new(|cx| {
+                gpui_base::input::InputState::new(window, cx)
+                    .masked(true)
+                    .default_value(initial_key)
+            });
+            let subscription = cx.subscribe(
+                &input,
+                |this, input, event: &gpui_base::input::InputEvent, cx| {
+                    if matches!(event, gpui_base::input::InputEvent::Change) {
+                        this.key = input.read(cx).value().to_string();
+                        this.generation += 1;
+                        this.verified = false;
+                        this.message = None;
+                        cx.notify();
+                    }
+                },
+            );
+            self.key_input = Some(input);
+            self.key_input_subscription = Some(subscription);
+        }
+        let key_input = self.key_input.as_ref().unwrap().clone();
         let screen = self.screen;
         let lang = self.language_preference.language(i18n::system_language());
-        let focus = self.focus.clone();
-        let key_display = if self.key.is_empty() {
-            "Paste or type your API key".to_string()
-        } else {
-            "•".repeat(self.key.chars().count().min(60))
-        };
         let status = self.message.clone();
         let welcome = div()
             .size_full()
@@ -626,7 +589,6 @@ impl Render for Preview {
             .child(
                 div()
                     .id("key-input")
-                    .track_focus(&focus)
                     .cursor_text()
                     .w_full()
                     .h(px(48.))
@@ -638,8 +600,7 @@ impl Render for Preview {
                     .flex()
                     .items_center()
                     .text_color(rgb(0xf7e8f1))
-                    .child(key_display)
-                    .on_key_down(cx.listener(Self::on_key)),
+                    .child(gpui_base::input::Input::new(&key_input)),
             )
             .child(div().text_sm().text_color(rgb(0xac95b5)).child(i18n::tr(
                 lang,
@@ -665,7 +626,7 @@ impl Render for Preview {
                         })),
                 )
             })
-            .when(credentials::AVAILABLE, |el| el.child(div().id("forget-key").cursor_pointer().text_sm().text_color(rgb(0xc9a7e3)).child(i18n::tr(lang, "Forget saved key")).on_click(cx.listener(|this, _, _, cx| { this.message = Some(match credentials::forget() { Ok(()) => { this.key.clear(); this.verified = false; this.generation += 1; "Saved key removed.".into() }, Err(_) => "Could not remove the saved key from Windows Credential Manager.".into() }); cx.notify(); }))))
+            .when(credentials::AVAILABLE, |el| el.child(div().id("forget-key").cursor_pointer().text_sm().text_color(rgb(0xc9a7e3)).child(i18n::tr(lang, "Forget saved key")).on_click(cx.listener(|this, _, window, cx| { this.message = Some(match credentials::forget() { Ok(()) => { this.key.clear(); if let Some(input) = &this.key_input { input.update(cx, |input, cx| input.set_value("", window, cx)); } this.verified = false; this.generation += 1; "Saved key removed.".into() }, Err(_) => "Could not remove the saved key from Windows Credential Manager.".into() }); cx.notify(); }))))
             .when_some(status, |el, message| {
                 el.child(
                     div()
@@ -1159,6 +1120,7 @@ impl Render for Preview {
 
 fn main() {
     gpui_platform::application().run(|cx: &mut App| {
+        gpui_base::init(cx);
         let bounds = Bounds::centered(None, size(px(630.), px(520.)), cx);
         let task = cx.open_window(
             WindowOptions {
@@ -1186,6 +1148,7 @@ mod tests {
     use super::*;
     #[gpui::test]
     async fn clicking_drop_zone_opens_multi_file_picker(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1211,6 +1174,7 @@ mod tests {
 
     #[gpui::test]
     async fn chosen_recording_appears_in_the_file_list(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1235,6 +1199,7 @@ mod tests {
 
     #[gpui::test]
     async fn onboarding_allows_typing_and_masks_key(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1251,10 +1216,29 @@ mod tests {
             preview.read_with(&visual, |state, _| state.key.clone()),
             "sk"
         );
+        visual.update(|_, cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string("replacement-key".into()))
+        });
+        preview.update(&mut visual, |state, cx| {
+            state.verified = true;
+            cx.notify();
+        });
+        visual.simulate_keystrokes("ctrl-a ctrl-v");
+        assert_eq!(
+            preview.read_with(&visual, |state, _| state.key.clone()),
+            "replacement-key"
+        );
+        assert!(!preview.read_with(&visual, |state, _| state.verified));
+        visual.simulate_keystrokes("home delete");
+        assert_eq!(
+            preview.read_with(&visual, |state, _| state.key.clone()),
+            "eplacement-key"
+        );
     }
 
     #[gpui::test]
     async fn language_switch_does_not_overlap_result_actions(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| cx.open_window(Default::default(), |_, cx| cx.new(Preview::new)))
             .await
@@ -1278,6 +1262,7 @@ mod tests {
 
     #[gpui::test]
     async fn new_transcription_button_requires_confirmation(cx: &mut gpui::TestAppContext) {
+        cx.update(gpui_base::init);
         let window = cx
             .update(|cx| {
                 cx.open_window(

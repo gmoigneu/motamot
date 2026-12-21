@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 [dependencies]
 gpui = "=0.3.0"
+gpui-base = "=1.1.0"
 gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "multipart", "json"] }
 
