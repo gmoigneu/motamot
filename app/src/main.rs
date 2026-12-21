@@ -1,14 +1,16 @@
-#[path = "../../../src/api.rs"]
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
+#[path = "../../src/api.rs"]
 mod api;
-#[path = "../../../src/audio.rs"]
+#[path = "../../src/audio.rs"]
 mod audio;
-#[path = "../../../src/credentials.rs"]
+#[path = "../../src/credentials.rs"]
 mod credentials;
-#[path = "../../../src/export.rs"]
+#[path = "../../src/export.rs"]
 mod export;
-#[path = "../../../src/i18n.rs"]
+#[path = "../../src/i18n.rs"]
 mod i18n;
-#[path = "../../../src/job.rs"]
+#[path = "../../src/job.rs"]
 mod job;
 mod markdown;
 
@@ -605,7 +607,7 @@ impl Render for Preview {
             )
             .child(div().text_sm().text_color(rgb(0xac95b5)).child(i18n::tr(
                 lang,
-                "Your key stays in this session in the GPUI preview.",
+                "Your key stays in this session unless you save it on Windows.",
             )))
             .when(self.verified && credentials::AVAILABLE, |el| {
                 el.child(
@@ -1171,7 +1173,7 @@ fn main() {
                 ..Default::default()
             },
             |window, cx| {
-                window.set_window_title("Mot à Mot — Updated preview");
+                window.set_window_title("Mot à Mot");
                 let view = cx.new(Preview::new);
                 install_close_guard(window, cx, view.clone());
                 view
@@ -1180,7 +1182,7 @@ fn main() {
         cx.foreground_executor()
             .spawn(async move {
                 if let Err(error) = task.await {
-                    eprintln!("Could not open the GPUI preview: {error:#}");
+                    eprintln!("Could not open Mot à Mot: {error:#}");
                 }
             })
             .detach();
@@ -1262,7 +1264,7 @@ mod tests {
             cx.notify();
         });
         let recording =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/stereo-tone.mp3");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/stereo-tone.mp3");
         assert!(recording.is_file());
         visual.simulate_click(gpui::point(px(100.), px(120.)), gpui::Modifiers::default());
         visual.simulate_path_prompt_response(|_| Some(vec![recording.clone(), recording.clone()]));
@@ -1452,7 +1454,7 @@ mod tests {
     fn live_synthetic_transcription() {
         let key = std::fs::read_to_string("/tmp/motamot").expect("test key file");
         let path =
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/stereo-tone.mp3");
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tests/fixtures/stereo-tone.mp3");
         let job = job::Job::spawn(
             vec![path],
             key.trim().to_owned(),

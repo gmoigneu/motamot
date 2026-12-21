@@ -28,11 +28,18 @@ jobs:
           persist-credentials: false
       - run: rustup toolchain install stable --profile minimal --target $env:TARGET
       - run: cargo +stable test --locked --target $env:TARGET
-      - run: cargo +stable build --release --locked --target $env:TARGET
+      - name: Prepare shared audio fixture for Windows tests
+        shell: pwsh
+        run: |
+          if (Test-Path app/tests/fixtures) { Remove-Item app/tests/fixtures -Force -Recurse }
+          New-Item -ItemType Directory -Force app/tests/fixtures
+          Copy-Item tests/fixtures/stereo-tone.mp3 app/tests/fixtures/
+      - run: cargo +stable test --locked --target $env:TARGET --manifest-path app/Cargo.toml
+      - run: cargo +stable build --release --locked --target $env:TARGET --manifest-path app/Cargo.toml
       - name: Stage release executable
         run: |
           New-Item -ItemType Directory release-input
-          Copy-Item "target/$env:TARGET/release/motamot.exe" release-input/
+          Copy-Item "app/target/$env:TARGET/release/motamot-gpui.exe" release-input/motamot.exe
           rustc +stable -Vv > release-input/build-toolchain.txt
       - uses: actions/upload-artifact@v4
         with:
@@ -70,13 +77,15 @@ jobs:
             cd "$src"
             mkdir -p .cargo
             cargo +stable vendor --locked --versioned-dirs vendor >> .cargo/config.toml
+            cargo +stable vendor --locked --no-delete --versioned-dirs --manifest-path app/Cargo.toml vendor > /dev/null
             cargo +stable metadata --frozen --format-version 1 > /dev/null
+            cargo +stable metadata --frozen --format-version 1 --manifest-path app/Cargo.toml > /dev/null
             find vendor -type f \( -iname 'licen[cs]e*' -o -iname 'copying*' -o -iname 'copyright*' -o -iname 'notice*' -o -iname 'ofl*' -o -iname 'unlicense*' \) | sort > ../notices.list
             test -s ../notices.list
             for arch in amd64 arm64; do
               cp "../artifacts/windows-$arch/motamot.exe" .
               cp "../artifacts/windows-$arch/build-toolchain.txt" .
-              zip -q "../release/motamot-$tag-windows-$arch.zip" motamot.exe build-toolchain.txt LICENSE README.md assets/fonts/NOTO-LICENSE.txt -@ < ../notices.list
+              zip -q "../release/motamot-$tag-windows-$arch.zip" motamot.exe build-toolchain.txt LICENSE README.md app/README.md assets/fonts/NOTO-LICENSE.txt docs/screenshots/*.png -@ < ../notices.list
             done
             rm motamot.exe build-toolchain.txt
           )

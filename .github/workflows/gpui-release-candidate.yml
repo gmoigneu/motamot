@@ -33,12 +33,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --target $env:TARGET
-      - run: cargo +stable build --release --locked --target $env:TARGET --manifest-path prototypes/gpui-spike/Cargo.toml
+      - run: cargo +stable build --release --locked --target $env:TARGET --manifest-path app/Cargo.toml
       - name: Stage preview executable
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force candidate
-          Copy-Item "prototypes/gpui-spike/target/$env:TARGET/release/motamot-gpui-probe.exe" candidate/motamot-gpui-preview.exe
+          Copy-Item "app/target/$env:TARGET/release/motamot-gpui.exe" candidate/motamot-gpui-preview.exe
           rustc +stable -Vv > candidate/build-toolchain.txt
       - uses: actions/upload-artifact@v4
         with:
