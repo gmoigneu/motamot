@@ -149,6 +149,17 @@ fn format_translation(language: Language, template: &str, values: &[(&str, &str)
     rendered
 }
 
+pub fn chunk_progress(language: Language, processed: usize, total: usize) -> String {
+    format_translation(
+        language,
+        "Chunks processed {processed}/{total}",
+        &[
+            ("processed", &processed.to_string()),
+            ("total", &total.to_string()),
+        ],
+    )
+}
+
 pub fn status(language: Language, message: &str) -> String {
     if language == Language::English {
         return tr(language, message).to_owned();
@@ -248,19 +259,7 @@ fn translate_worker(language: Language, message: &str) -> String {
         } else {
             label.to_owned()
         };
-        let end = if let Some(chunk) = end.strip_prefix("Chunk ") {
-            if let Some(number) = chunk.strip_suffix(" complete. Checking for more audio…") {
-                format_translation(
-                    language,
-                    "Chunk {number} complete. Checking for more audio…",
-                    &[("number", number)],
-                )
-            } else {
-                format_translation(language, "Chunk {chunk}", &[("chunk", chunk)])
-            }
-        } else {
-            translate_end(end)
-        };
+        let end = translate_end(end);
         return format_translation(
             language,
             "File {label} — {detail}",
@@ -301,6 +300,18 @@ mod tests {
         }
         assert_eq!(Preference::parse("invalid"), None);
     }
+    #[test]
+    fn translates_chunk_progress() {
+        assert_eq!(
+            chunk_progress(Language::English, 0, 3),
+            "Chunks processed 0/3"
+        );
+        assert_eq!(
+            chunk_progress(Language::French, 1, 3),
+            "Segments traités 1/3"
+        );
+    }
+
     #[test]
     fn translates_worker_status_without_altering_filename() {
         assert_eq!(

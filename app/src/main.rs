@@ -59,6 +59,7 @@ struct Preview {
     audio_language: api::Language,
     cleanup: bool,
     status: String,
+    chunk_progress: Option<(usize, usize)>,
     retry: bool,
     confirm_reset: bool,
     start_after_reset: bool,
@@ -87,6 +88,7 @@ impl Preview {
             audio_language: api::Language::Auto,
             cleanup: false,
             status: String::new(),
+            chunk_progress: None,
             retry: false,
             confirm_reset: false,
             start_after_reset: false,
@@ -136,6 +138,9 @@ impl Preview {
         match result {
             Ok(job) => {
                 self.job = Some(job);
+                if !summary {
+                    self.chunk_progress = None;
+                }
                 self.status = if summary {
                     "Writing meeting summary…"
                 } else {
@@ -182,6 +187,7 @@ impl Preview {
         self.has_speech = false;
         self.result_view = ResultView::Original;
         self.status.clear();
+        self.chunk_progress = None;
         self.message = None;
         self.retry = false;
         self.confirm_reset = false;
@@ -228,6 +234,9 @@ impl Preview {
                 job::Event::Progress(text) => {
                     self.status = text;
                     self.retry = false;
+                }
+                job::Event::ChunkProgress { processed, total } => {
+                    self.chunk_progress = Some((processed, total));
                 }
                 job::Event::Retry(text) => {
                     self.status = text;
@@ -869,6 +878,9 @@ impl Render for Preview {
                     .when(self.cleanup, |el| el.child(div().text_sm().text_color(rgb(0xbba8c0)).child(i18n::tr(lang, "Cleanup sends transcript text to OpenAI and may incur charges."))))
                     .child(div().text_sm().text_color(rgb(0xbba8c0)).child(i18n::tr(lang, "Audio is sent to OpenAI. Charges may apply; only upload recordings you can share.")))
                     .when(self.job.is_some(), |el| el.child(div().w_full().h(px(8.)).rounded_full().bg(rgb(0x332842)).overflow_hidden().child(div().h_full().rounded_full().bg(linear_gradient(90., linear_color_stop(rgb(0xdab4f1), 0.), linear_color_stop(rgb(0x9b6dea), 1.))).with_animation("working-progress", Animation::new(Duration::from_secs(2)).repeat(), |element, phase| element.w(px(80. + 200. * (phase * std::f32::consts::PI).sin()))))))
+                    .when_some(self.chunk_progress, |el, (processed, total)| {
+                        el.child(div().text_sm().text_color(rgb(0xd9c7e1)).child(i18n::chunk_progress(lang, processed, total)))
+                    })
                     .when(!self.status.is_empty(), |el| el.child(div().text_sm().text_color(rgb(0xd9c7e1)).child(i18n::status(lang, &self.status))))
                     .when(self.confirm_reset, |el| el.child(div().rounded_lg().border_1().border_color(rgb(0x9a78ae)).p(px(10.)).flex().flex_col().gap_2()
                         .child(i18n::tr(lang, "Discard the current transcript and summary? Save anything you want to keep first."))
@@ -1027,6 +1039,14 @@ impl Render for Preview {
                     .text_color(rgb(0xb7a5c1))
                     .child(i18n::status(lang, &self.status)),
             )
+            .when_some(self.chunk_progress, |el, (processed, total)| {
+                el.child(
+                    div()
+                        .text_sm()
+                        .text_color(rgb(0xb7a5c1))
+                        .child(i18n::chunk_progress(lang, processed, total)),
+                )
+            })
             .child(
                 div()
                     .flex()
@@ -1462,6 +1482,12 @@ mod tests {
         let (event_tx, events) = std::sync::mpsc::channel();
         let (retry, _) = std::sync::mpsc::channel();
         event_tx
+            .send(job::Event::ChunkProgress {
+                processed: 3,
+                total: 3,
+            })
+            .unwrap();
+        event_tx
             .send(job::Event::OriginalReady("Transcript".into(), true))
             .unwrap();
         event_tx.send(job::Event::Done(None)).unwrap();
@@ -1478,6 +1504,7 @@ mod tests {
         state.read_with(cx, |state, _| {
             assert!(state.screen == Screen::Results);
             assert_eq!(state.status, "Transcription complete.");
+            assert_eq!(state.chunk_progress, Some((3, 3)));
             assert!(state.job.is_none());
         });
     }
