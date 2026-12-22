@@ -124,7 +124,7 @@ impl Job {
 
 const SUMMARY_CHUNK_BYTES: usize = 24_000;
 
-fn summary_chunks(text: &str, limit: usize) -> Vec<&str> {
+fn text_sections(text: &str, limit: usize) -> Vec<&str> {
     let mut chunks = Vec::new();
     let mut start = 0;
     while start < text.len() {
@@ -158,7 +158,7 @@ fn summarize_transcript(
         if cancel.is_cancelled() {
             return Err("Summary canceled.");
         }
-        let chunks = summary_chunks(&current, SUMMARY_CHUNK_BYTES);
+        let chunks = text_sections(&current, SUMMARY_CHUNK_BYTES);
         if chunks.len() == 1 {
             let _ = tx.send(Event::Progress("Writing meeting summary…".into()));
             return summarize(chunks[0], true);
@@ -264,15 +264,28 @@ fn run(
     Ok(parts)
 }
 
+// Leave room for text expansion and reasoning in the cleanup request's output budget.
+const CLEANUP_SECTION_BYTES: usize = 3_000;
+
 fn cleanup_parts(
     parts: &[Part],
     tx: &Sender<Event>,
     cancel: &CancellationToken,
     mut clean: impl FnMut(&str) -> Result<String, &'static str>,
 ) -> Result<Option<Vec<Part>>, &'static str> {
-    let total = parts
+    let sections_by_part: Vec<_> = parts
         .iter()
-        .flat_map(|part| &part.chunks)
+        .map(|part| {
+            part.chunks
+                .iter()
+                .map(|text| text_sections(text, CLEANUP_SECTION_BYTES))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let total = sections_by_part
+        .iter()
+        .flatten()
+        .flatten()
         .filter(|text| !text.trim().is_empty())
         .count();
     if total == 0 {
@@ -280,21 +293,32 @@ fn cleanup_parts(
     }
     let mut cleaned = Vec::with_capacity(parts.len());
     let mut count = 0;
-    for part in parts {
+    for (part, sections_by_chunk) in parts.iter().zip(sections_by_part) {
         let mut chunks = Vec::with_capacity(part.chunks.len());
-        for text in &part.chunks {
-            if cancel.is_cancelled() {
-                return Err("Cleanup canceled.");
+        for sections in sections_by_chunk {
+            let mut edited_chunk = String::new();
+            for section in sections {
+                if cancel.is_cancelled() {
+                    return Err("Cleanup canceled.");
+                }
+                let content = section.trim();
+                if content.is_empty() {
+                    edited_chunk.push_str(section);
+                    continue;
+                }
+                count += 1;
+                let _ = tx.send(Event::Progress(format!(
+                    "Cleaning transcript text — Section {count}/{total}…"
+                )));
+                let edited = clean(content)?;
+                // Keep the original separators so a request boundary doesn't add a paragraph break.
+                let leading = section.len() - section.trim_start().len();
+                let trailing = leading + content.len();
+                edited_chunk.push_str(&section[..leading]);
+                edited_chunk.push_str(edited.trim());
+                edited_chunk.push_str(&section[trailing..]);
             }
-            if text.trim().is_empty() {
-                chunks.push(text.clone());
-                continue;
-            }
-            count += 1;
-            let _ = tx.send(Event::Progress(format!(
-                "Cleaning transcript text — Section {count}/{total}…"
-            )));
-            chunks.push(clean(text)?);
+            chunks.push(edited_chunk);
         }
         cleaned.push(Part {
             filename: part.filename.clone(),
@@ -379,7 +403,7 @@ mod tests {
     #[test]
     fn summary_chunks_preserve_unicode_and_all_input() {
         let text = format!("{}\u{2003}{}", "é".repeat(9_000), "会".repeat(4_000));
-        let chunks = summary_chunks(&text, SUMMARY_CHUNK_BYTES);
+        let chunks = text_sections(&text, SUMMARY_CHUNK_BYTES);
         assert!(chunks.len() > 1);
         assert!(
             chunks
@@ -525,6 +549,57 @@ mod tests {
         });
         assert!(matches!(failed, Err("rate limit")));
         assert_eq!(parts[0].chunks, ["bonjour", " ", "au revoir"]);
+    }
+
+    #[test]
+    fn cleanup_splits_long_transcripts_and_preserves_text_order() {
+        let transcript = format!(
+            "  {}{}  ",
+            "Bonjour à tous. ".repeat(400),
+            "会".repeat(1_500)
+        );
+        let parts = [Part {
+            filename: "meeting.mp3".into(),
+            chunks: vec![transcript.clone(), " ".into(), "fin".into()],
+        }];
+        let (tx, rx) = mpsc::channel();
+        let mut calls = Vec::new();
+        let cleaned = cleanup_parts(&parts, &tx, &CancellationToken::new(), |section| {
+            assert!(
+                section.len() <= 3_000,
+                "cleanup sent {} bytes",
+                section.len()
+            );
+            calls.push(section.len());
+            Ok(section.trim().to_uppercase())
+        })
+        .unwrap()
+        .unwrap();
+
+        assert!(calls.len() > 2);
+        assert_eq!(
+            cleaned[0].chunks,
+            [transcript.to_uppercase(), " ".into(), "FIN".into()]
+        );
+        assert_eq!(parts[0].chunks[0], transcript);
+        let progress: Vec<_> = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Progress(message) => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(progress.len(), calls.len());
+        for (index, message) in progress.iter().enumerate() {
+            assert_eq!(
+                message,
+                &format!(
+                    "Cleaning transcript text — Section {}/{}…",
+                    index + 1,
+                    calls.len()
+                )
+            );
+        }
     }
 
     #[test]
