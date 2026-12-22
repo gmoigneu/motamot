@@ -2,7 +2,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use bytes::Bytes;
@@ -191,6 +191,13 @@ impl Drop for Job {
     }
 }
 
+fn source_version(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let metadata = path.metadata().ok()?;
+    metadata
+        .is_file()
+        .then(|| (metadata.len(), metadata.modified().ok()))
+}
+
 fn run(
     files: &[PathBuf],
     api: &impl Transcriber,
@@ -209,23 +216,28 @@ fn run(
         }
         let name = filename(path);
         let label = format!("File {}/{}: {name}", i + 1, files.len());
-        if !path.is_file() {
-            return Err(format!("{label} — Cannot open MP3."));
-        }
+        let version = source_version(path).ok_or_else(|| format!("{label} — Cannot open MP3."))?;
         let _ = tx.send(Event::Progress(format!("{label} — Preparing audio…")));
-        let mut file = Mp3Chunks::open(path).map_err(|e| format!("{label} — {e}"))?;
+        let file = Mp3Chunks::open(path).map_err(|e| format!("{label} — {e}"))?;
         let count = file.count(cancel).map_err(|e| format!("{label} — {e}"))?;
         if count == 0 {
             return Err(format!("{label} — No decodable audio samples."));
         }
         total += count;
-        plans.push((file, count, name, label));
+        plans.push((path, version, count, name, label));
     }
 
     let mut processed = 0;
     let _ = tx.send(Event::ChunkProgress { processed, total });
     let mut parts = Vec::with_capacity(plans.len());
-    for (mut file, count, filename, file_label) in plans {
+    for (path, version, count, filename, file_label) in plans {
+        if cancel.is_cancelled() {
+            return Err("Canceled".into());
+        }
+        if source_version(path) != Some(version) {
+            return Err(format!("{file_label} — The MP3 changed after preparation."));
+        }
+        let mut file = Mp3Chunks::open(path).map_err(|e| format!("{file_label} — {e}"))?;
         let mut chunks = Vec::with_capacity(count);
         for index in 1..=count {
             let mp3 = file

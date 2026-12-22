@@ -27,7 +27,6 @@
   "Cannot open MP3.": "Impossible d’ouvrir le MP3.",
   "Cannot open MP3: {error}": "Impossible d’ouvrir le MP3 : {error}",
   "Cannot read an MP3 stream from this file.": "Impossible de lire un flux MP3 dans ce fichier.",
-  "Cannot rewind the MP3 stream.": "Impossible de revenir au début du flux MP3.",
   "Check key": "Vérifier la clé",
   "Check that your OpenAI key has access to the text model.": "Vérifiez que votre clé OpenAI a accès au modèle texte.",
   "Check that your OpenAI project has access to gpt-transcribe.": "Vérifiez que votre projet OpenAI a accès à gpt-transcribe.",

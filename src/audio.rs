@@ -5,7 +5,7 @@ use bytes::Bytes;
 use symphonia::core::{
     codecs::CODEC_TYPE_MP3,
     errors::Error,
-    formats::{FormatOptions, FormatReader, SeekMode, SeekTo},
+    formats::{FormatOptions, FormatReader},
     io::MediaSourceStream,
     meta::MetadataOptions,
     probe::Hint,
@@ -56,23 +56,10 @@ impl Mp3Chunks {
         })
     }
 
-    pub fn count(&mut self, cancel: &CancellationToken) -> Result<usize, String> {
+    pub fn count(mut self, cancel: &CancellationToken) -> Result<usize, String> {
         let mut total = 0;
         while self.scan_chunk(None, cancel)? {
             total += 1;
-        }
-        if total > 0 {
-            self.reader
-                .seek(
-                    SeekMode::Accurate,
-                    SeekTo::TimeStamp {
-                        ts: 0,
-                        track_id: self.reader.tracks()[0].id,
-                    },
-                )
-                .map_err(|_| "Cannot rewind the MP3 stream.")?;
-            self.lead_in.clear();
-            self.lead_in_data = 0;
         }
         Ok(total)
     }
@@ -254,8 +241,8 @@ mod tests {
 
     fn assert_preserved_frames(path: &Path, cap: usize) {
         let cancel = CancellationToken::new();
+        assert_eq!(Mp3Chunks::open(path).unwrap().count(&cancel).unwrap(), 1);
         let mut audio = Mp3Chunks::open(path).unwrap();
-        assert_eq!(audio.count(&cancel).unwrap(), 1);
         let whole = audio.next_chunk(&cancel).unwrap().unwrap();
         let expected_frames = decoded_frames(&whole);
         assert!(expected_frames.len() > 50);
@@ -265,6 +252,8 @@ mod tests {
         audio.cap = cap;
         let count = audio.count(&cancel).unwrap();
         assert!(count > 1);
+        let mut audio = Mp3Chunks::open(path).unwrap();
+        audio.cap = cap;
         let mut source_end = 0;
         let mut frame_end = 0;
         for index in 0..count {
@@ -300,9 +289,10 @@ mod tests {
     #[ignore = "requires a generated 54 MB MP3; see tests/fixtures/README.md"]
     fn splits_large_mp3_into_three_uploads() {
         let path = std::env::var_os("LONG_MP3_FIXTURE").expect("set LONG_MP3_FIXTURE");
-        let mut audio = Mp3Chunks::open(Path::new(&path)).unwrap();
+        let path = Path::new(&path);
         let cancel = CancellationToken::new();
-        assert_eq!(audio.count(&cancel).unwrap(), 3);
+        assert_eq!(Mp3Chunks::open(path).unwrap().count(&cancel).unwrap(), 3);
+        let mut audio = Mp3Chunks::open(path).unwrap();
         let mut total = 0;
         for _ in 0..3 {
             let chunk = audio.next_chunk(&cancel).unwrap().unwrap();
