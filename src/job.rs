@@ -2,7 +2,7 @@
 use std::{
     path::{Path, PathBuf},
     sync::mpsc::{self, Receiver, RecvTimeoutError, Sender},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 use bytes::Bytes;
@@ -16,6 +16,7 @@ use crate::{
 
 pub enum Event {
     Progress(String),
+    ChunkProgress { processed: usize, total: usize },
     Retry(String),
     OriginalReady(String, bool),
     SummaryReady(String),
@@ -123,7 +124,7 @@ impl Job {
 
 const SUMMARY_CHUNK_BYTES: usize = 24_000;
 
-fn summary_chunks(text: &str, limit: usize) -> Vec<&str> {
+fn text_sections(text: &str, limit: usize) -> Vec<&str> {
     let mut chunks = Vec::new();
     let mut start = 0;
     while start < text.len() {
@@ -157,7 +158,7 @@ fn summarize_transcript(
         if cancel.is_cancelled() {
             return Err("Summary canceled.");
         }
-        let chunks = summary_chunks(&current, SUMMARY_CHUNK_BYTES);
+        let chunks = text_sections(&current, SUMMARY_CHUNK_BYTES);
         if chunks.len() == 1 {
             let _ = tx.send(Event::Progress("Writing meeting summary…".into()));
             return summarize(chunks[0], true);
@@ -190,6 +191,13 @@ impl Drop for Job {
     }
 }
 
+fn source_version(path: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let metadata = path.metadata().ok()?;
+    metadata
+        .is_file()
+        .then(|| (metadata.len(), metadata.modified().ok()))
+}
+
 fn run(
     files: &[PathBuf],
     api: &impl Transcriber,
@@ -200,52 +208,64 @@ fn run(
     if files.is_empty() {
         return Err("Select at least one MP3 file.".into());
     }
-    for (i, path) in files.iter().enumerate() {
-        if cancel.is_cancelled() {
-            return Err("Canceled".into());
-        }
-        if !path.is_file() || std::fs::File::open(path).is_err() {
-            return Err(format!(
-                "File {}/{}: {} — Cannot open MP3.",
-                i + 1,
-                files.len(),
-                filename(path)
-            ));
-        }
-    }
-    let mut parts = Vec::new();
+    let mut plans = Vec::with_capacity(files.len());
+    let mut total = 0;
     for (i, path) in files.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err("Canceled".into());
         }
         let name = filename(path);
-        let file_label = format!("File {}/{}: {name}", i + 1, files.len());
-        let _ = tx.send(Event::Progress(format!("{file_label} — Preparing audio…")));
-        let mut file = Mp3Chunks::open(path).map_err(|e| format!("{file_label} — {e}"))?;
-        let mut chunks = Vec::new();
-        while let Some(wav) = file
-            .next_chunk(cancel)
-            .map_err(|e| format!("{file_label} — {e}"))?
-        {
-            let label = format!("{file_label} — Chunk {}", chunks.len() + 1);
-            chunks.push(upload_chunk(wav, &label, api, retry, tx, cancel)?);
-            let _ = tx.send(Event::Progress(format!(
-                "{label} complete. Checking for more audio…"
-            )));
+        let label = format!("File {}/{}: {name}", i + 1, files.len());
+        let version = source_version(path).ok_or_else(|| format!("{label} — Cannot open MP3."))?;
+        let _ = tx.send(Event::Progress(format!("{label} — Preparing audio…")));
+        let file = Mp3Chunks::open(path).map_err(|e| format!("{label} — {e}"))?;
+        let count = file.count(cancel).map_err(|e| format!("{label} — {e}"))?;
+        if count == 0 {
+            return Err(format!("{label} — No decodable audio samples."));
         }
+        total += count;
+        plans.push((path, version, count, name, label));
+    }
+
+    let mut processed = 0;
+    let _ = tx.send(Event::ChunkProgress { processed, total });
+    let mut parts = Vec::with_capacity(plans.len());
+    for (path, version, count, filename, file_label) in plans {
         if cancel.is_cancelled() {
             return Err("Canceled".into());
         }
-        if chunks.is_empty() {
-            return Err(format!("{file_label} — No decodable audio samples."));
+        if source_version(path) != Some(version) {
+            return Err(format!("{file_label} — The MP3 changed after preparation."));
         }
-        parts.push(Part {
-            filename: name,
-            chunks,
-        });
+        let mut file = Mp3Chunks::open(path).map_err(|e| format!("{file_label} — {e}"))?;
+        let mut chunks = Vec::with_capacity(count);
+        for index in 1..=count {
+            let mp3 = file
+                .next_chunk(cancel)
+                .map_err(|e| format!("{file_label} — {e}"))?
+                .ok_or_else(|| format!("{file_label} — The MP3 changed after preparation."))?;
+            let label = format!("{file_label} — Chunk {index}");
+            chunks.push(upload_chunk(mp3, &label, api, retry, tx, cancel)?);
+            if cancel.is_cancelled() {
+                return Err("Canceled".into());
+            }
+            processed += 1;
+            let _ = tx.send(Event::ChunkProgress { processed, total });
+        }
+        if file
+            .next_chunk(cancel)
+            .map_err(|e| format!("{file_label} — {e}"))?
+            .is_some()
+        {
+            return Err(format!("{file_label} — The MP3 changed after preparation."));
+        }
+        parts.push(Part { filename, chunks });
     }
     Ok(parts)
 }
+
+// Leave room for text expansion and reasoning in the cleanup request's output budget.
+const CLEANUP_SECTION_BYTES: usize = 3_000;
 
 fn cleanup_parts(
     parts: &[Part],
@@ -253,9 +273,19 @@ fn cleanup_parts(
     cancel: &CancellationToken,
     mut clean: impl FnMut(&str) -> Result<String, &'static str>,
 ) -> Result<Option<Vec<Part>>, &'static str> {
-    let total = parts
+    let sections_by_part: Vec<_> = parts
         .iter()
-        .flat_map(|part| &part.chunks)
+        .map(|part| {
+            part.chunks
+                .iter()
+                .map(|text| text_sections(text, CLEANUP_SECTION_BYTES))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let total = sections_by_part
+        .iter()
+        .flatten()
+        .flatten()
         .filter(|text| !text.trim().is_empty())
         .count();
     if total == 0 {
@@ -263,21 +293,32 @@ fn cleanup_parts(
     }
     let mut cleaned = Vec::with_capacity(parts.len());
     let mut count = 0;
-    for part in parts {
+    for (part, sections_by_chunk) in parts.iter().zip(sections_by_part) {
         let mut chunks = Vec::with_capacity(part.chunks.len());
-        for text in &part.chunks {
-            if cancel.is_cancelled() {
-                return Err("Cleanup canceled.");
+        for sections in sections_by_chunk {
+            let mut edited_chunk = String::new();
+            for section in sections {
+                if cancel.is_cancelled() {
+                    return Err("Cleanup canceled.");
+                }
+                let content = section.trim();
+                if content.is_empty() {
+                    edited_chunk.push_str(section);
+                    continue;
+                }
+                count += 1;
+                let _ = tx.send(Event::Progress(format!(
+                    "Cleaning transcript text — Section {count}/{total}…"
+                )));
+                let edited = clean(content)?;
+                // Keep the original separators so a request boundary doesn't add a paragraph break.
+                let leading = section.len() - section.trim_start().len();
+                let trailing = leading + content.len();
+                edited_chunk.push_str(&section[..leading]);
+                edited_chunk.push_str(edited.trim());
+                edited_chunk.push_str(&section[trailing..]);
             }
-            if text.trim().is_empty() {
-                chunks.push(text.clone());
-                continue;
-            }
-            count += 1;
-            let _ = tx.send(Event::Progress(format!(
-                "Cleaning transcript text — Section {count}/{total}…"
-            )));
-            chunks.push(clean(text)?);
+            chunks.push(edited_chunk);
         }
         cleaned.push(Part {
             filename: part.filename.clone(),
@@ -288,7 +329,7 @@ fn cleanup_parts(
 }
 
 fn upload_chunk(
-    wav: Bytes,
+    mp3: Bytes,
     label: &str,
     api: &impl Transcriber,
     retry: &Receiver<()>,
@@ -301,7 +342,7 @@ fn upload_chunk(
             return Err("Canceled".into());
         }
         let _ = tx.send(Event::Progress(format!("{label} — Transcribing…")));
-        let message = match api.transcribe(wav.clone(), cancel) {
+        let message = match api.transcribe(mp3.clone(), cancel) {
             Ok(text) => return Ok(text),
             Err(Failure::Canceled) => return Err("Canceled".into()),
             Err(Failure::Fatal(message)) => return Err(format!("{label} — {message}")),
@@ -317,7 +358,7 @@ fn upload_chunk(
                         delay.as_secs()
                     )));
                     // The UI only sends Retry after a Retry event; during backoff cancellation
-                    // is still polled by this worker, and the same WAV bytes are retained.
+                    // is still polled by this worker, and the same MP3 bytes are retained.
                     let deadline = std::time::Instant::now() + delay;
                     while let Some(remaining) =
                         deadline.checked_duration_since(std::time::Instant::now())
@@ -362,7 +403,7 @@ mod tests {
     #[test]
     fn summary_chunks_preserve_unicode_and_all_input() {
         let text = format!("{}\u{2003}{}", "é".repeat(9_000), "会".repeat(4_000));
-        let chunks = summary_chunks(&text, SUMMARY_CHUNK_BYTES);
+        let chunks = text_sections(&text, SUMMARY_CHUNK_BYTES);
         assert!(chunks.len() > 1);
         assert!(
             chunks
@@ -418,9 +459,9 @@ mod tests {
     }
 
     impl Transcriber for Flaky {
-        fn transcribe(&self, wav: Bytes, _: &CancellationToken) -> Result<String, Failure> {
+        fn transcribe(&self, mp3: Bytes, _: &CancellationToken) -> Result<String, Failure> {
             let mut calls = self.calls.borrow_mut();
-            calls.push(wav);
+            calls.push(mp3);
             match calls.len() {
                 1 => Ok("first file".into()),
                 2 => Err(Failure::RetryManually("server error")),
@@ -442,18 +483,32 @@ mod tests {
         let cancel = CancellationToken::new();
         let markdown = std::thread::scope(|scope| {
             let worker = scope.spawn(move || {
+                let mut progress = Vec::new();
+                let mut retried = false;
                 while let Ok(event) = rx.recv_timeout(Duration::from_secs(5)) {
-                    if let Event::Retry(message) = event {
-                        assert!(message.contains("File 2/2"));
-                        assert!(message.contains("Chunk 1"));
-                        retry.send(()).unwrap();
-                        return;
+                    match event {
+                        Event::ChunkProgress { processed, total } => {
+                            progress.push((processed, total));
+                            if processed == total {
+                                return (progress, retried);
+                            }
+                        }
+                        Event::Retry(message) => {
+                            assert!(message.contains("File 2/2"));
+                            assert!(message.contains("Chunk 1"));
+                            assert_eq!(progress, [(0, 2), (1, 2)]);
+                            retried = true;
+                            retry.send(()).unwrap();
+                        }
+                        _ => {}
                     }
                 }
-                panic!("No retry event");
+                panic!("No final progress event");
             });
             let result = render(&run(&files, &api, &retry_rx, &tx, &cancel).unwrap());
-            worker.join().unwrap();
+            let (progress, retried) = worker.join().unwrap();
+            assert_eq!(progress, [(0, 2), (1, 2), (2, 2)]);
+            assert!(retried);
             result
         });
         assert!(
@@ -497,6 +552,57 @@ mod tests {
     }
 
     #[test]
+    fn cleanup_splits_long_transcripts_and_preserves_text_order() {
+        let transcript = format!(
+            "  {}{}  ",
+            "Bonjour à tous. ".repeat(400),
+            "会".repeat(1_500)
+        );
+        let parts = [Part {
+            filename: "meeting.mp3".into(),
+            chunks: vec![transcript.clone(), " ".into(), "fin".into()],
+        }];
+        let (tx, rx) = mpsc::channel();
+        let mut calls = Vec::new();
+        let cleaned = cleanup_parts(&parts, &tx, &CancellationToken::new(), |section| {
+            assert!(
+                section.len() <= 3_000,
+                "cleanup sent {} bytes",
+                section.len()
+            );
+            calls.push(section.len());
+            Ok(section.trim().to_uppercase())
+        })
+        .unwrap()
+        .unwrap();
+
+        assert!(calls.len() > 2);
+        assert_eq!(
+            cleaned[0].chunks,
+            [transcript.to_uppercase(), " ".into(), "FIN".into()]
+        );
+        assert_eq!(parts[0].chunks[0], transcript);
+        let progress: Vec<_> = rx
+            .try_iter()
+            .filter_map(|event| match event {
+                Event::Progress(message) => Some(message),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(progress.len(), calls.len());
+        for (index, message) in progress.iter().enumerate() {
+            assert_eq!(
+                message,
+                &format!(
+                    "Cleaning transcript text — Section {}/{}…",
+                    index + 1,
+                    calls.len()
+                )
+            );
+        }
+    }
+
+    #[test]
     fn retries_throttling_twice_then_pauses() {
         struct Throttled(std::cell::Cell<usize>);
         impl Transcriber for Throttled {
@@ -510,7 +616,7 @@ mod tests {
         let (retry, retry_rx) = mpsc::channel();
         drop(retry); // If the worker asks for a manual retry, exit instead of hanging.
         let result = upload_chunk(
-            Bytes::from_static(b"WAV"),
+            Bytes::from_static(b"MP3"),
             "Chunk 1",
             &api,
             &retry_rx,

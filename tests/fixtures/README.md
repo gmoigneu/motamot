@@ -9,10 +9,18 @@ ffmpeg -f lavfi -i 'sine=frequency=440:sample_rate=48000:duration=2' \
        -c:a libmp3lame -b:a 64k tests/fixtures/stereo-tone.mp3
 ```
 
-Optional offline check of actual two-hour audio (the generated fixture is not shipped):
+`mono-tone.mp3` contains four seconds of a generated tone. Its MPEG-2 frames
+exercise decoder warm-up at chunk boundaries. To regenerate:
 
 ```sh
-ffmpeg -f lavfi -i 'sine=frequency=440:sample_rate=8000:duration=7200' \
-       -c:a libmp3lame -b:a 8k /tmp/two-hour-tone.mp3
-LONG_MP3_FIXTURE=/tmp/two-hour-tone.mp3 cargo test --locked chunks_two_hour_mp3_without_an_api -- --ignored --nocapture
+ffmpeg -f lavfi -i 'sine=frequency=440:sample_rate=16000:duration=4' \
+       -map_metadata -1 -c:a libmp3lame -b:a 32k tests/fixtures/mono-tone.mp3
+```
+
+Optional offline check of a generated 54 MB recording with a 75-minute duration:
+
+```sh
+ffmpeg -f lavfi -i 'sine=frequency=440:sample_rate=16000:duration=4499' \
+       -c:a libmp3lame -b:a 96k /tmp/motamot-54mb.mp3
+LONG_MP3_FIXTURE=/tmp/motamot-54mb.mp3 cargo test --locked splits_large_mp3_into_three_uploads -- --ignored
 ```

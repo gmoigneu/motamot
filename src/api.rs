@@ -48,7 +48,7 @@ pub enum Failure {
 }
 
 pub trait Transcriber {
-    fn transcribe(&self, wav: Bytes, cancel: &CancellationToken) -> Result<String, Failure>;
+    fn transcribe(&self, mp3: Bytes, cancel: &CancellationToken) -> Result<String, Failure>;
 }
 
 pub struct OpenAi {
@@ -225,19 +225,22 @@ impl OpenAi {
             .into_text()
     }
 
-    async fn request(&self, wav: Bytes) -> Result<String, Failure> {
-        let len = wav.len() as u64;
-        let file = multipart::Part::stream_with_length(wav, len)
-            .file_name("chunk.wav")
-            .mime_str("audio/wav")
+    async fn request(&self, mp3: Bytes) -> Result<String, Failure> {
+        let len = mp3.len() as u64;
+        let file = multipart::Part::stream_with_length(mp3, len)
+            .file_name("chunk.mp3")
+            .mime_str("audio/mpeg")
             .map_err(|_| Failure::Fatal("Could not construct an audio upload."))?;
         let mut form = multipart::Form::new()
             .text("model", MODEL)
+            .text("chunking_strategy", "auto")
             .part("file", file);
         if let Some(code) = self.language.code() {
             form = form.text("languages[]", code);
         }
+        // Allow more time for uploading and processing long recordings.
         let response = self.client.post(&self.endpoint)
+            .timeout(Duration::from_secs(600))
             .bearer_auth(&self.key)
             .multipart(form)
             .send().await.map_err(|e| {
@@ -273,12 +276,12 @@ impl OpenAi {
 }
 
 impl Transcriber for OpenAi {
-    fn transcribe(&self, wav: Bytes, cancel: &CancellationToken) -> Result<String, Failure> {
+    fn transcribe(&self, mp3: Bytes, cancel: &CancellationToken) -> Result<String, Failure> {
         self.runtime.block_on(async {
             tokio::select! {
                 biased;
                 _ = cancel.cancelled() => Err(Failure::Canceled),
-                result = self.request(wav) => result,
+                result = self.request(mp3) => result,
             }
         })
     }
@@ -338,7 +341,7 @@ mod tests {
     fn sends_multipart_and_reads_transcript() {
         let (api, server) = mock("200 OK", r#"{"text":"Bonjour"}"#, "");
         let result = api.transcribe(
-            Bytes::from_static(b"RIFF fake WAV"),
+            Bytes::from_static(b"fake MP3 frames"),
             &CancellationToken::new(),
         );
         assert_eq!(result.ok().as_deref(), Some("Bonjour"));
@@ -353,9 +356,11 @@ mod tests {
         for value in [
             "name=\"model\"",
             MODEL,
-            "filename=\"chunk.wav\"",
-            "audio/wav",
-            "RIFF fake WAV",
+            "name=\"chunking_strategy\"",
+            "\r\n\r\nauto\r\n",
+            "filename=\"chunk.mp3\"",
+            "audio/mpeg",
+            "fake MP3 frames",
         ] {
             assert!(request.contains(value), "Missing {value}");
         }
@@ -367,7 +372,7 @@ mod tests {
             let (mut api, server) = mock("200 OK", r#"{"text":"test"}"#, "");
             api.language = language;
             assert!(
-                api.transcribe(Bytes::from_static(b"WAV"), &CancellationToken::new())
+                api.transcribe(Bytes::from_static(b"MP3"), &CancellationToken::new())
                     .is_ok()
             );
             let request = server.join().unwrap();
@@ -466,7 +471,7 @@ mod tests {
         ] {
             let (api, server) = mock(status, json, header);
             let err = api
-                .transcribe(Bytes::from_static(b"WAV"), &CancellationToken::new())
+                .transcribe(Bytes::from_static(b"MP3"), &CancellationToken::new())
                 .err();
             server.join().unwrap();
             assert!(match expected {

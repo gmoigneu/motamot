@@ -72,6 +72,7 @@ struct App {
     cleanup: bool,
     job: Option<Job>,
     status: String,
+    chunk_progress: Option<(usize, usize)>,
     error: bool,
     can_retry: bool,
     stopping: bool,
@@ -178,6 +179,9 @@ impl App {
                     self.status = text;
                     self.can_retry = false;
                     self.error = false;
+                }
+                Ok(Event::ChunkProgress { processed, total }) if !self.stopping => {
+                    self.chunk_progress = Some((processed, total));
                 }
                 Ok(Event::Retry(text)) if !self.stopping => {
                     self.status = text;
@@ -460,6 +464,7 @@ impl App {
                 self.summarizing = false;
                 self.job = Some(job);
                 self.status = "Preparing meeting…".into();
+                self.chunk_progress = None;
                 self.error = false;
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
@@ -612,6 +617,7 @@ impl App {
                 ui.label(bold(tr(lang, if self.error { "Needs attention" } else if self.job.is_some() { "In progress" } else { "Activity" })).color(color));
             });
             if !self.status.is_empty() { ui.label(i18n::status(lang, &self.status)); }
+            if let Some((processed, total)) = self.chunk_progress { ui.label(i18n::chunk_progress(lang, processed, total)); }
             if self.can_retry { ui.label(muted(tr(lang, "Completed chunks are kept. A retry may repeat a request OpenAI already processed."))); }
             if let Some(job) = &self.job {
                 ui.horizontal_wrapped(|ui| {
